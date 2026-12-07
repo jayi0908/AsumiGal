@@ -1,7 +1,7 @@
 {
   "name": "asumigal",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "license": "GPL-3.0",
   "packageManager": "pnpm@10.11.0",

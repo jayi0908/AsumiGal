@@ -63,6 +63,7 @@ const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
   voiceSeparationMode: "spectral_fast",
   voiceFormat: "flac",
   voiceReplaySeconds: 15,
+  voiceReplayBufferEnabled: false,
 };
 
 function buildAccelerator(e: KeyboardEvent): string | null {
@@ -1338,6 +1339,24 @@ export function SettingsPage() {
                 <div className="space-y-4">
                   <div className="flex items-center justify-between gap-6">
                     <div className="flex-1 min-w-0">
+                      <div className={labelClass}>后台常驻语音回溯缓冲</div>
+                      <div className={descClass}>
+                        关闭时平时零打扰，仅在按下「起止录制」期间临时捕获音频；开启后游戏运行全程保持捕获以支持随时回溯（macOS 菜单栏会显示屏幕共享提示）
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={davConfig.voiceReplayBufferEnabled}
+                      onChange={() =>
+                        setDavConfig((prev) => ({
+                          ...prev,
+                          voiceReplayBufferEnabled: !prev.voiceReplayBufferEnabled,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
                       <div className={labelClass}>
                         回溯截取快捷键：
                         <span className="font-mono text-indigo-600 dark:text-indigo-400 ml-1">
@@ -1797,7 +1816,7 @@ export function SettingsPage() {
                   <img
                     src="/app-icon.png"
                     alt="AsumiGal Logo"
-                    className="w-16 h-16 rounded-2xl shadow-md object-cover"
+                    className="w-16 h-16 object-contain shrink-0"
                   />
 
                   <div className="flex-1 space-y-2">
@@ -1806,7 +1825,7 @@ export function SettingsPage() {
                         AsumiGal
                       </h2>
                       <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-mono font-medium">
-                        v0.5.0
+                        v0.6.0
                       </span>
                     </div>
 

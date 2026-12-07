@@ -19,7 +19,7 @@
 
 AsumiGal is a galgame / visual novel manager designed for macOS. It primarily manages game instances running through CrossOver and Parallels Desktop, and is also compatible with native macOS apps, aiming to fill the gap of galgame managers on the macOS platform.
 
-The project is currently at version 0.5.0, which updates the layout of the instance settings page, adds filtering and status flags for instances along with other operations, and fixes several bugs from previous versions.
+The project is currently at version 0.6.0, featuring a refreshed global UI, game screenshot capture, WebDAV cloud storage, enhanced search capabilities, and fixes for several bugs from previous versions.
 
 ## Download & Install
 
@@ -80,8 +80,8 @@ Then enable the toggle for AsumiGal in the list and choose "Quit & Reopen" when 
 
 ## Inspiration & Acknowledgements
 
-- [touchgal](https://touchgal.top) and [kungal](https://kungal.com) - providing rich game data
-- [ReinaManager](https://github.com/huoshen80/ReinaManager) and [LunaBox](https://github.com/Saramanda9988/LunaBox) - lightweight galgame and visual novel managers on Windows (seeing these inspired the macOS version)
+- [touchgal](https://touchgal.top) and [vndb](https://vndb.org) - providing rich game data
+- [ReinaManager](https://github.com/huoshen80/ReinaManager) and [LunaBox](https://github.com/Saramanda9988/LunaBox) - lightweight galgame and visual novel managers on Windows
 - [Heroic](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) - a cross-platform game launcher built with Tauri2, which supports launching games inside CrossOver containers on macOS
 - [SJMCL](https://github.com/UNIkeEN/SJMCL) - a cross-platform Minecraft launcher also built with Tauri2, whose layout was referenced
 

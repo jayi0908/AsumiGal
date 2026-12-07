@@ -19,7 +19,7 @@
 
 AsumiGal は macOS 向けに設計された galgame／ビジュアルノベル管理ツールです。CrossOver と Parallels Desktop 経由で動作するゲームインスタンスを主に管理し、ネイティブな macOS アプリにも対応しており、macOS プラットフォームにおける galgame 管理ツールの空白を埋めることを目指しています。
 
-現在はバージョン 0.5.0 まで更新されており、インスタンス設定画面のレイアウトを刷新し、インスタンスの絞り込みや状態フラグなど様々な操作に対応し、以前のバージョンに存在したバグもいくつか修正しました。
+現在はバージョン 0.6.0 まで更新されており、全体の UI を刷新し、スクリーンショット機能や WebDAV ストレージ機能の追加、検索機能の強化を行うとともに、以前のバージョンに存在したいくつかのバグを修正しました。
 
 ## ダウンロードとインストール
 
@@ -80,8 +80,8 @@ open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapt
 
 ## インスピレーションと謝辞
 
-- [touchgal](https://touchgal.top) と [kungal](https://kungal.com) - 豊富なゲームデータの提供
-- [ReinaManager](https://github.com/huoshen80/ReinaManager) と [LunaBox](https://github.com/Saramanda9988/LunaBox) - Windows 向けの軽量な galgame／ビジュアルノベル管理ツール（これらを見て macOS 版を作ろうと思った）
+- [touchgal](https://touchgal.top) と [vndb](https://vndb.org) - 豊富なゲームデータの提供
+- [ReinaManager](https://github.com/huoshen80/ReinaManager) と [LunaBox](https://github.com/Saramanda9988/LunaBox) - Windows 向けの軽量な galgame／ビジュアルノベル管理ツール
 - [Heroic](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) - Tauri2 で開発されたクロスプラットフォームのゲームランチャー。mac 上で CrossOver コンテナ内のゲームを起動する機能をサポート
 - [SJMCL](https://github.com/UNIkeEN/SJMCL) - 同じく Tauri2 で開発されたクロスプラットフォームの Minecraft ランチャー。レイアウトを参考にした
 
