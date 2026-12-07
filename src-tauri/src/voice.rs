@@ -39,6 +39,8 @@ struct AudioCaptureBuffer {
     ring: VecDeque<f32>,
     manual_recording: Option<Vec<f32>>,
     active_instance_id: Option<String>,
+    /// 当用户在 macOS 菜单栏手动点击「停止共享」后进入冷却，避免后台线程 2 秒后立刻重新拉起
+    external_stop_until: u64,
 }
 
 impl Default for AudioCaptureBuffer {
@@ -47,6 +49,7 @@ impl Default for AudioCaptureBuffer {
             ring: VecDeque::with_capacity(MAX_RING_SAMPLES / 4),
             manual_recording: None,
             active_instance_id: None,
+            external_stop_until: 0,
         }
     }
 }
@@ -109,47 +112,81 @@ pub extern "C" fn asumigal_on_sck_audio_frames(
     }
 }
 
-/// 后台音频监控线程：检测到有游戏实例运行时自动挂接 ScreenCaptureKit 进程内录；全部游戏退出时自动释放
-pub fn start_audio_monitor_background() {
+/// 由 Swift `sck_audio.swift` 回调：当系统或用户在菜单栏点击「停止共享」终止捕获时清理状态并进入冷却
+#[no_mangle]
+pub extern "C" fn asumigal_on_sck_stream_stopped() {
+    if let Ok(mut guard) = audio_state().lock() {
+        guard.ring.clear();
+        guard.manual_recording = None;
+        guard.active_instance_id = None;
+        guard.external_stop_until = now_unix_secs().saturating_add(120);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn try_start_sck_for_running() -> Result<String, String> {
+    let running = get_running_instances();
+    let target_inst = running
+        .first()
+        .ok_or_else(|| "当前没有正在运行的游戏实例，请先启动游戏后再开始录制".to_string())?;
+    let (win_id, pids, owner) = find_capture_target_for_audio(target_inst)
+        .ok_or_else(|| "未找到正在运行的游戏窗口或音频进程，请确认游戏已正常启动".to_string())?;
+    let c_owner = CString::new(owner).ok();
+    let owner_ptr = c_owner
+        .as_ref()
+        .map(|c| c.as_ptr())
+        .unwrap_or(std::ptr::null());
+    let pids_ptr = if pids.is_empty() {
+        std::ptr::null()
+    } else {
+        pids.as_ptr()
+    };
+    let ok = unsafe {
+        sck_start_game_audio_capture(win_id, pids_ptr, pids.len() as i32, owner_ptr)
+    };
+    if ok == 0 {
+        return Err("当前系统版本不支持 ScreenCaptureKit 音频捕获（需要 macOS 13.0+）".into());
+    }
+    if let Ok(mut g) = audio_state().lock() {
+        g.active_instance_id = Some(target_inst.instance_id.clone());
+        g.external_stop_until = 0;
+    }
+    Ok(target_inst.instance_id.clone())
+}
+
+/// 后台音频监控线程：仅在「显式开启常驻回溯缓冲」或「手动起止录制进行中」且有游戏运行时挂接 ScreenCaptureKit，
+/// 平时零打扰、不会在启动游戏时自动触发 macOS 菜单栏屏幕共享提示。
+pub fn start_audio_monitor_background(app: AppHandle) {
     #[cfg(target_os = "macos")]
-    thread::spawn(|| loop {
+    thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(2));
         let running = get_running_instances();
         let capturing = unsafe { sck_is_capturing() != 0 };
+        let replay_enabled = webdav::load_webdav_config(&app).voice_replay_buffer_enabled;
 
-        if running.is_empty() {
+        let (manual_active, cooled_down) = audio_state()
+            .lock()
+            .map(|g| (g.manual_recording.is_some(), now_unix_secs() >= g.external_stop_until))
+            .unwrap_or((false, true));
+
+        let should_capture = !running.is_empty() && (manual_active || (replay_enabled && cooled_down));
+
+        if !should_capture {
             if capturing {
                 unsafe { sck_stop_game_audio_capture() };
                 if let Ok(mut g) = audio_state().lock() {
                     g.ring.clear();
                     g.active_instance_id = None;
+                    if running.is_empty() {
+                        g.manual_recording = None;
+                    }
                 }
             }
             continue;
         }
 
         if !capturing {
-            let target_inst = &running[0];
-            if let Some((win_id, pids, owner)) = find_capture_target_for_audio(target_inst) {
-                let c_owner = CString::new(owner).ok();
-                let owner_ptr = c_owner
-                    .as_ref()
-                    .map(|c| c.as_ptr())
-                    .unwrap_or(std::ptr::null());
-                let pids_ptr = if pids.is_empty() {
-                    std::ptr::null()
-                } else {
-                    pids.as_ptr()
-                };
-                let ok = unsafe {
-                    sck_start_game_audio_capture(win_id, pids_ptr, pids.len() as i32, owner_ptr)
-                };
-                if ok != 0 {
-                    if let Ok(mut g) = audio_state().lock() {
-                        g.active_instance_id = Some(target_inst.instance_id.clone());
-                    }
-                }
-            }
+            let _ = try_start_sck_for_running();
         }
     });
 }
@@ -451,6 +488,13 @@ pub async fn capture_voice_replay(
         guard.ring.iter().skip(skip).copied().collect::<Vec<f32>>()
     };
 
+    if raw.len() < (SAMPLE_RATE as usize) * CHANNELS / 4 && !cfg.voice_replay_buffer_enabled {
+        return Err(
+            "未开启「后台常驻语音回溯缓冲」：请使用「起止录制」快捷键按需录制台词，或在「设置 → 云端与媒体」中开启常驻回溯缓冲"
+                .into(),
+        );
+    }
+
     finalize_and_store_voice(&app, instance_id, raw).await
 }
 
@@ -460,41 +504,69 @@ pub async fn toggle_voice_recording(
     active_instance_id: String,
 ) -> Result<VoiceToggleResult, String> {
     let instance_id = resolve_target_instance_id(&active_instance_id)?;
-    let finished_samples: Option<Vec<f32>> = {
+    let is_recording = audio_state()
+        .lock()
+        .map(|g| g.manual_recording.is_some())
+        .map_err(|_| "音频缓冲锁异常".to_string())?;
+
+    if !is_recording {
+        #[cfg(target_os = "macos")]
+        {
+            if unsafe { sck_is_capturing() == 0 } {
+                let _ = try_start_sck_for_running()?;
+                for _ in 0..16 {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    if unsafe { sck_is_capturing() != 0 } {
+                        break;
+                    }
+                }
+            }
+        }
+        {
+            let mut guard = audio_state()
+                .lock()
+                .map_err(|_| "音频缓冲锁异常".to_string())?;
+            guard.manual_recording = Some(Vec::with_capacity((SAMPLE_RATE as usize) * CHANNELS * 10));
+            guard.external_stop_until = 0;
+        }
+        let _ = app.emit(
+            "voice-recording-state",
+            serde_json::json!({ "recording": true, "instanceId": instance_id }),
+        );
+        return Ok(VoiceToggleResult {
+            recording: true,
+            capture: None,
+        });
+    }
+
+    let raw = {
         let mut guard = audio_state()
             .lock()
             .map_err(|_| "音频缓冲锁异常".to_string())?;
-        if let Some(buf) = guard.manual_recording.take() {
-            Some(buf)
-        } else {
-            guard.manual_recording = Some(Vec::with_capacity((SAMPLE_RATE as usize) * CHANNELS * 10));
-            None
-        }
+        guard.manual_recording.take().unwrap_or_default()
     };
 
-    match finished_samples {
-        None => {
-            let _ = app.emit(
-                "voice-recording-state",
-                serde_json::json!({ "recording": true, "instanceId": instance_id }),
-            );
-            Ok(VoiceToggleResult {
-                recording: true,
-                capture: None,
-            })
+    // 若未开启常驻回溯缓冲，停止录制瞬间立刻释放 ScreenCaptureKit 流，消除菜单栏共享提示
+    if !webdav::load_webdav_config(&app).voice_replay_buffer_enabled {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            sck_stop_game_audio_capture();
         }
-        Some(raw) => {
-            let _ = app.emit(
-                "voice-recording-state",
-                serde_json::json!({ "recording": false, "instanceId": instance_id }),
-            );
-            let res = finalize_and_store_voice(&app, instance_id, raw).await?;
-            Ok(VoiceToggleResult {
-                recording: false,
-                capture: Some(res),
-            })
+        if let Ok(mut guard) = audio_state().lock() {
+            guard.ring.clear();
+            guard.active_instance_id = None;
         }
     }
+
+    let _ = app.emit(
+        "voice-recording-state",
+        serde_json::json!({ "recording": false, "instanceId": instance_id }),
+    );
+    let res = finalize_and_store_voice(&app, instance_id, raw).await?;
+    Ok(VoiceToggleResult {
+        recording: false,
+        capture: Some(res),
+    })
 }
 
 #[command]

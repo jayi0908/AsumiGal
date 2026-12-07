@@ -78,6 +78,7 @@ export interface WebDavConfig {
   voiceSeparationMode: 'spectral_fast' | 'ai_uvr' | 'direct_lossless';
   voiceFormat: 'flac' | 'm4a';
   voiceReplaySeconds: number;
+  voiceReplayBufferEnabled: boolean;
 }
 
 export interface WebDavConfigResponse {

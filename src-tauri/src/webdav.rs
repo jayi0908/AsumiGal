@@ -46,6 +46,8 @@ pub struct WebDavConfig {
     /// "flac" | "m4a"
     pub voice_format: String,
     pub voice_replay_seconds: u32,
+    /// 是否在游戏运行期间常驻开启系统音频回溯缓冲（默认关闭，避免平时触发 macOS 菜单栏共享提示）
+    pub voice_replay_buffer_enabled: bool,
 }
 
 impl Default for WebDavConfig {
@@ -67,6 +69,7 @@ impl Default for WebDavConfig {
             voice_separation_mode: "spectral_fast".to_string(),
             voice_format: "flac".to_string(),
             voice_replay_seconds: 15,
+            voice_replay_buffer_enabled: false,
         }
     }
 }
@@ -252,7 +255,7 @@ impl WebDavClient {
             .pool_max_idle_per_host(1)
             .pool_idle_timeout(Duration::from_secs(10))
             .tcp_keepalive(Duration::from_secs(15))
-            .user_agent("AsumiGal-WebDAV/0.5")
+            .user_agent("AsumiGal-WebDAV/0.6")
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(120));
         if bypass_proxy {

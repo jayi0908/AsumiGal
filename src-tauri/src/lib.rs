@@ -170,7 +170,7 @@ async fn search_game(app: tauri::AppHandle, keyword: String, source: String, pag
 
             let res = client.post(url)
                 .header("Content-Type", "application/json")
-                .header("User-Agent", "AsumiGal/0.5.0")
+                .header("User-Agent", "AsumiGal/0.6.0")
                 .json(&body)
                 .send()
                 .await
@@ -755,8 +755,8 @@ pub fn run() {
             // 初始化数据库 (预留位置)
             // database::init_db();
 
-            // 启动后台 ScreenCaptureKit 游戏音频监控（仅在有实例运行时自动挂接）
-            voice::start_audio_monitor_background();
+            // 启动后台 ScreenCaptureKit 游戏音频监控（仅在按需录制或显式开启常驻回溯缓冲时挂接）
+            voice::start_audio_monitor_background(app.handle().clone());
 
             Ok(())
         })

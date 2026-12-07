@@ -28,8 +28,14 @@ use crate::webdav::{self, WebDavClient};
 
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const SCREENSHOTS_DIR_NAME: &str = "screen_shots";
+const MIN_CAPTURE_WINDOW_WIDTH: f64 = 200.0;
+const MIN_CAPTURE_WINDOW_HEIGHT: f64 = 150.0;
 
-// 系统级窗口 owner（含中文系统下的本地化名称）
+fn is_substantive_window_size(width: f64, height: f64) -> bool {
+    width >= MIN_CAPTURE_WINDOW_WIDTH && height >= MIN_CAPTURE_WINDOW_HEIGHT
+}
+
+// 系统级窗口 owner（含中文系统下的本地化名称与录屏/状态角标进程）
 const SYSTEM_OWNERS: &[&str] = &[
     "Dock",
     "程序坞",
@@ -37,11 +43,22 @@ const SYSTEM_OWNERS: &[&str] = &[
     "桌面",
     "WindowManager",
     "Window Server",
+    "WindowServer",
     "TextInputMenuAgent",
     "ControlCenter",
     "控制中心",
     "Notification Center",
     "通知中心",
+    "screencaptureui",
+    "ScreenCaptureUI",
+    "StatusIndicator",
+    "SystemUIServer",
+    "replayd",
+    "ReplayKit",
+    "Spotlight",
+    "聚焦",
+    "loginwindow",
+    "universalAccessAuthWarn",
 ];
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -178,7 +195,10 @@ fn list_on_screen_windows() -> Result<Vec<WindowInfo>, String> {
         }
 
         let area = bounds.size.width * bounds.size.height;
-        if id != 0 && on_screen && area > 100.0 {
+        if id != 0
+            && on_screen
+            && is_substantive_window_size(bounds.size.width, bounds.size.height)
+        {
             windows.push(WindowInfo {
                 id,
                 owner,
@@ -1168,11 +1188,16 @@ pub fn capture_game_screenshot(
 
     let focused = select_focused_window().ok();
 
-    // 1) 焦点窗口归属到某个运行中实例 → 始终存入该实例自己的截图目录
+    // 1) 焦点窗口归属到某个运行中实例 → 始终存入该实例自己的截图目录，并优先取该实例的主游戏窗口
     if let Some(target) = focused.as_ref() {
         if let Some(inst) = find_instance_for_window(&running, target) {
+            let capture_target = if inst.screenshot_target.trim() == "focused" {
+                target.clone()
+            } else {
+                select_target_for_instance(&inst).unwrap_or_else(|_| target.clone())
+            };
             let dir = instance_screenshot_dir(&inst.game_exe, &inst.screenshot_dir)?;
-            let shot = capture_to_file(&app, &inst.instance_id, target, &dir)?;
+            let shot = capture_to_file(&app, &inst.instance_id, &capture_target, &dir)?;
             return Ok(GlobalCaptureResult {
                 instance_id: Some(inst.instance_id),
                 screenshot: shot,
@@ -1343,6 +1368,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_substantive_window_filter_rejects_titlebar_pills() {
+        // ScreenCaptureKit 左上角录制角标 (~40x24)、细长标题栏覆盖层 (1280x28)、小悬浮徽标 (100x100) 均应被过滤
+        assert!(!is_substantive_window_size(40.0, 24.0));
+        assert!(!is_substantive_window_size(1280.0, 28.0));
+        assert!(!is_substantive_window_size(100.0, 100.0));
+        // 正常游戏窗口应被保留
+        assert!(is_substantive_window_size(800.0, 600.0));
+        assert!(is_substantive_window_size(1280.0, 720.0));
+        assert!(is_substantive_window_size(1920.0, 1080.0));
     }
 
     #[test]

@@ -11,6 +11,9 @@ func asumigal_on_sck_audio_frames(
     _ sampleRate: Int32
 )
 
+@_silgen_name("asumigal_on_sck_stream_stopped")
+func asumigal_on_sck_stream_stopped()
+
 @available(macOS 13.0, *)
 private final class GameAudioStreamManager: NSObject, SCStreamOutput, SCStreamDelegate {
     static let shared = GameAudioStreamManager()
@@ -94,9 +97,11 @@ private final class GameAudioStreamManager: NSObject, SCStreamOutput, SCStreamDe
                     return
                 }
 
+                // 使用 excludingApplications 代替 including，避免 macOS 14/15 在游戏窗口左上角替换交通灯挂载录制角标，同时只采集目标游戏音频
+                let excludedApps = content.applications.filter { !seenPids.contains($0.processID) }
                 let filter = SCContentFilter(
                     display: mainDisplay,
-                    including: matchedApps,
+                    excludingApplications: excludedApps,
                     exceptingWindows: []
                 )
 
@@ -114,16 +119,10 @@ private final class GameAudioStreamManager: NSObject, SCStreamOutput, SCStreamDe
                 try newStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.audioQueue)
                 try await newStream.startCapture()
 
-                self.lock.lock()
-                if !self.starting {
-                    self.lock.unlock()
+                if !self.finishStart(newStream) {
                     try? await newStream.stopCapture()
                     return
                 }
-                self.stream = newStream
-                self.active = true
-                self.starting = false
-                self.lock.unlock()
             } catch {
                 self.markStopped()
             }
@@ -146,6 +145,18 @@ private final class GameAudioStreamManager: NSObject, SCStreamOutput, SCStreamDe
         }
     }
 
+    private func finishStart(_ newStream: SCStream) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !starting {
+            return false
+        }
+        stream = newStream
+        active = true
+        starting = false
+        return true
+    }
+
     private func markStopped() {
         lock.lock()
         stream = nil
@@ -156,6 +167,7 @@ private final class GameAudioStreamManager: NSObject, SCStreamOutput, SCStreamDe
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         markStopped()
+        asumigal_on_sck_stream_stopped()
     }
 
     func stream(
