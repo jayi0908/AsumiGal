@@ -53,6 +53,28 @@ pub fn load_instances(app: AppHandle) -> Result<String, String> {
     Ok(data)
 }
 
+/// 根据实例 ID 从 instances.json 查询当前显示名称（供云端目录命名使用）
+pub fn find_instance_name(app: &AppHandle, instance_id: &str) -> Option<String> {
+    let id = instance_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let path = get_data_path(app).ok()?;
+    let content = fs::read_to_string(path).ok()?;
+    let arr: serde_json::Value = serde_json::from_str(&content).ok()?;
+    for item in arr.as_array()? {
+        if item.get("id").and_then(|v| v.as_str()) == Some(id) {
+            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn validate_script_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty()

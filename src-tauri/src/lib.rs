@@ -10,8 +10,12 @@ use std::time::{Duration, Instant};
 
 mod cli;
 mod runner;
+mod save_sync;
 mod screenshot;
 mod storage;
+mod vocal_isolator;
+mod voice;
+mod webdav;
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
@@ -693,6 +697,8 @@ pub fn run() {
             runner::launch_game,
             runner::stop_game,
             runner::get_crossover_bottles,
+            runner::get_bottle_retina_mode,
+            runner::set_bottle_retina_mode,
             runner::get_instance_logs,
             runner::clear_instance_logs,
             storage::save_instances,
@@ -704,7 +710,28 @@ pub fn run() {
             screenshot::capture_instance_screenshot,
             screenshot::capture_game_screenshot,
             screenshot::delete_instance_screenshot,
+            screenshot::resolve_screenshot_hd,
+            screenshot::sync_local_screenshots_to_cloud,
             screenshot::open_screen_recording_settings,
+            webdav::get_webdav_config,
+            webdav::save_webdav_config,
+            webdav::test_webdav_connection,
+            webdav::mount_webdav_in_finder,
+            save_sync::detect_save_directories,
+            save_sync::check_instance_save_sync,
+            save_sync::backup_instance_save,
+            save_sync::restore_instance_save,
+            save_sync::delete_instance_save_backup,
+            save_sync::open_save_directory,
+            vocal_isolator::get_vocal_model_status,
+            vocal_isolator::download_vocal_model,
+            voice::capture_voice_replay,
+            voice::toggle_voice_recording,
+            voice::get_voice_recording_state,
+            voice::list_instance_voices,
+            voice::resolve_voice_audio,
+            voice::update_voice_metadata,
+            voice::delete_instance_voice,
             get_home_dir,
             get_system_fonts,
             fetch_ymgal_news,
@@ -727,6 +754,9 @@ pub fn run() {
 
             // 初始化数据库 (预留位置)
             // database::init_db();
+
+            // 启动后台 ScreenCaptureKit 游戏音频监控（仅在有实例运行时自动挂接）
+            voice::start_audio_monitor_background();
 
             Ok(())
         })

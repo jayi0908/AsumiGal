@@ -57,7 +57,7 @@ export function Layout({
     // 快捷键监听
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) {
           e.preventDefault();
           setIsSearchOpen(true);
         }

@@ -1,4 +1,16 @@
-import { GameInstance, SearchResult, ScreenshotItem, GameLogLine } from "../types/instance";
+import {
+  GameInstance,
+  SearchResult,
+  ScreenshotItem,
+  GameLogLine,
+  WebDavConfig,
+  WebDavConfigResponse,
+  DetectedSaveCandidate,
+  SaveSyncStatus,
+  SaveBackupOutcome,
+  VoiceClipItem,
+  VocalModelStatus,
+} from "../types/instance";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface WineLaunchConfig {
@@ -14,6 +26,7 @@ export interface WineLaunchConfig {
   screenshot_target?: string;
   locale?: string;
   wine_debug?: string;
+  retina_mode?: string;
 }
 
 export interface MigrateGameFilesPayload {
@@ -62,6 +75,22 @@ export const BackendService = {
   // --- 容器与脚本 ---
   async getCrossoverBottles(path: string): Promise<string[]> {
     return await invoke<string[]>("get_crossover_bottles", { path });
+  },
+
+  async getBottleRetinaMode(bottlePath: string): Promise<boolean | null> {
+    return await invoke<boolean | null>("get_bottle_retina_mode", { bottlePath });
+  },
+
+  async setBottleRetinaMode(
+    crossoverAppPath: string,
+    bottlePath: string,
+    enabled: boolean
+  ): Promise<boolean> {
+    return await invoke<boolean>("set_bottle_retina_mode", {
+      crossoverAppPath,
+      bottlePath,
+      enabled,
+    });
   },
 
   async getPdVms(path: string): Promise<string[]> {
@@ -160,6 +189,160 @@ export const BackendService = {
 
   async openScreenRecordingSettings(): Promise<void> {
     await invoke("open_screen_recording_settings");
+  },
+
+  async resolveScreenshotHd(params: {
+    instanceId: string;
+    executablePath: string;
+    customScreenshotDir: string;
+    fileName: string;
+  }): Promise<string> {
+    return await invoke<string>("resolve_screenshot_hd", params);
+  },
+
+  async syncLocalScreenshotsToCloud(params: {
+    instanceId: string;
+    executablePath: string;
+    customScreenshotDir: string;
+  }): Promise<number> {
+    return await invoke<number>("sync_local_screenshots_to_cloud", params);
+  },
+
+  // --- 统一 WebDAV 云端存储 ---
+  async getWebDavConfig(): Promise<WebDavConfigResponse> {
+    return await invoke<WebDavConfigResponse>("get_webdav_config");
+  },
+
+  async saveWebDavConfig(config: WebDavConfig, password?: string): Promise<void> {
+    await invoke("save_webdav_config", {
+      config,
+      password: password && password.length > 0 ? password : null,
+    });
+  },
+
+  async testWebDavConnection(params: {
+    serverUrl: string;
+    baseDir: string;
+    username: string;
+    password?: string;
+    bypassProxy?: boolean;
+  }): Promise<string> {
+    return await invoke<string>("test_webdav_connection", {
+      serverUrl: params.serverUrl,
+      baseDir: params.baseDir,
+      username: params.username,
+      password: params.password && params.password.length > 0 ? params.password : null,
+      bypassProxy: params.bypassProxy ?? true,
+    });
+  },
+
+  async mountWebDavInFinder(): Promise<string> {
+    return await invoke<string>("mount_webdav_in_finder");
+  },
+
+  // --- 游戏存档云同步 ---
+  async detectSaveDirectories(executablePath: string, bottlePath: string): Promise<DetectedSaveCandidate[]> {
+    return await invoke<DetectedSaveCandidate[]>("detect_save_directories", {
+      executablePath,
+      bottlePath,
+    });
+  },
+
+  async checkInstanceSaveSync(params: {
+    instanceId: string;
+    instanceName: string;
+    savePathTemplate: string;
+    executablePath: string;
+    bottlePath: string;
+  }): Promise<SaveSyncStatus> {
+    return await invoke<SaveSyncStatus>("check_instance_save_sync", params);
+  },
+
+  async backupInstanceSave(params: {
+    instanceId: string;
+    instanceName: string;
+    savePathTemplate: string;
+    executablePath: string;
+    bottlePath: string;
+    playTimeSec: number;
+    note: string;
+    skipIfUnchanged: boolean;
+  }): Promise<SaveBackupOutcome> {
+    return await invoke<SaveBackupOutcome>("backup_instance_save", params);
+  },
+
+  async restoreInstanceSave(params: {
+    instanceId: string;
+    instanceName: string;
+    savePathTemplate: string;
+    executablePath: string;
+    bottlePath: string;
+    backupFileName: string;
+  }): Promise<void> {
+    await invoke("restore_instance_save", params);
+  },
+
+  async deleteInstanceSaveBackup(params: {
+    instanceId: string;
+    instanceName: string;
+    backupFileName: string;
+  }): Promise<void> {
+    await invoke("delete_instance_save_backup", params);
+  },
+
+  async openSaveDirectory(params: {
+    savePathTemplate: string;
+    executablePath: string;
+    bottlePath: string;
+  }): Promise<void> {
+    await invoke("open_save_directory", params);
+  },
+
+  // --- 台词语音采集与去 BGM ---
+  async getVocalModelStatus(): Promise<VocalModelStatus> {
+    return await invoke<VocalModelStatus>("get_vocal_model_status");
+  },
+
+  async downloadVocalModel(): Promise<VocalModelStatus> {
+    return await invoke<VocalModelStatus>("download_vocal_model");
+  },
+
+  async captureVoiceReplay(activeInstanceId: string): Promise<{ instanceId: string; clip: VoiceClipItem }> {
+    return await invoke<{ instanceId: string; clip: VoiceClipItem }>("capture_voice_replay", {
+      activeInstanceId,
+    });
+  },
+
+  async toggleVoiceRecording(activeInstanceId: string): Promise<{
+    recording: boolean;
+    capture?: { instanceId: string; clip: VoiceClipItem } | null;
+  }> {
+    return await invoke("toggle_voice_recording", { activeInstanceId });
+  },
+
+  async getVoiceRecordingState(): Promise<boolean> {
+    return await invoke<boolean>("get_voice_recording_state");
+  },
+
+  async listInstanceVoices(instanceId: string): Promise<VoiceClipItem[]> {
+    return await invoke<VoiceClipItem[]>("list_instance_voices", { instanceId });
+  },
+
+  async resolveVoiceAudio(instanceId: string, fileName: string): Promise<string> {
+    return await invoke<string>("resolve_voice_audio", { instanceId, fileName });
+  },
+
+  async updateVoiceMetadata(params: {
+    instanceId: string;
+    fileName: string;
+    characterName: string;
+    textNote: string;
+  }): Promise<void> {
+    await invoke("update_voice_metadata", params);
+  },
+
+  async deleteInstanceVoice(instanceId: string, fileName: string): Promise<void> {
+    await invoke("delete_instance_voice", { instanceId, fileName });
   },
 
   // --- 系统工具与 CLI ---

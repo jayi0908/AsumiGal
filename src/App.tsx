@@ -28,6 +28,8 @@ function AppContent() {
   const dryRunIntervalRef = useRef<number | null>(null);
   const autoPopupCrashRef = useRef(config.autoPopupCrashLog);
   autoPopupCrashRef.current = config.autoPopupCrashLog;
+  const configRef = useRef(config);
+  configRef.current = config;
 
   // 辅助函数：对实例列表进行排序（最近启动的在最前，然后是新建的）
   const sortInstances = (list: GameInstance[]) => {
@@ -181,6 +183,42 @@ function AppContent() {
         });
         
         BackendService.saveInstances(newInstances).catch((e) => console.error(e));
+
+        // 游戏退出后自动增量备份存档至 WebDAV（时长 > 5s 且配置了存档路径）
+        const finishedInst = newInstances.find((i) => i.id === instance_id);
+        if (
+          finishedInst &&
+          duration_sec > 5 &&
+          finishedInst.savePathTemplate?.trim() &&
+          finishedInst.saveSyncEnabled !== false
+        ) {
+          BackendService.getWebDavConfig()
+            .then(({ config: dav }) => {
+              if (!dav.enabled || !dav.saveSyncEnabled || !dav.saveAutoBackupOnExit) return;
+              const bPath =
+                finishedInst.runMode === "parallels"
+                  ? `${configRef.current.pdPath}/${finishedInst.bottleName}`
+                  : finishedInst.runMode === "direct"
+                    ? ""
+                    : `${configRef.current.bottlesPath}/${finishedInst.bottleName}`;
+              return BackendService.backupInstanceSave({
+                instanceId: finishedInst.id,
+                instanceName: finishedInst.name,
+                savePathTemplate: finishedInst.savePathTemplate || "",
+                executablePath: finishedInst.executablePath,
+                bottlePath: bPath,
+                playTimeSec: finishedInst.totalPlayTime || 0,
+                note: "退出自动备份",
+                skipIfUnchanged: true,
+              }).then((res) => {
+                if (res && !res.skipped) {
+                  showToast(`${finishedInst.name} 存档已自动同步至云端`, "success");
+                }
+              });
+            })
+            .catch(() => {});
+        }
+
         return newInstances;
       });
     });
@@ -198,6 +236,41 @@ function AppContent() {
         : instance.runMode === 'direct'
           ? instance.bottleName
           : `${config.bottlesPath}/${instance.bottleName}`;
+
+      // 启动前检查云端较新存档（若已配置存档路径且开启了启动前检查）
+      if (!isDryRun && instance.savePathTemplate?.trim() && instance.saveSyncEnabled !== false) {
+        try {
+          const { config: dav } = await BackendService.getWebDavConfig();
+          if (dav.enabled && dav.saveSyncEnabled && dav.savePreLaunchCheck) {
+            const check = await BackendService.checkInstanceSaveSync({
+              instanceId: instance.id,
+              instanceName: instance.name,
+              savePathTemplate: instance.savePathTemplate,
+              executablePath: instance.executablePath,
+              bottlePath: instance.runMode === 'direct' ? '' : bottlePath,
+            });
+            if (check.status === 'cloud_newer' && check.manifest.backups.length > 0) {
+              const latest = check.manifest.backups[0];
+              const shouldPull = window.confirm(
+                `检测到云端有较新的《${instance.name}》存档（${latest.deviceName} · ${new Date(latest.createdAt * 1000).toLocaleString('zh-CN', { hour12: false })}）。\n是否在启动游戏前先拉取云端存档？（取消则直接使用本地存档启动）`
+              );
+              if (shouldPull) {
+                await BackendService.restoreInstanceSave({
+                  instanceId: instance.id,
+                  instanceName: instance.name,
+                  savePathTemplate: instance.savePathTemplate,
+                  executablePath: instance.executablePath,
+                  bottlePath: instance.runMode === 'direct' ? '' : bottlePath,
+                  backupFileName: latest.fileName,
+                });
+                showToast(`已拉取云端存档 ${latest.fileName}`, "success");
+              }
+            }
+          }
+        } catch (syncErr) {
+          console.warn("启动前存档同步检查跳过:", syncErr);
+        }
+      }
       const response = await BackendService.launchGame(instance.id, {
         bottle_path: bottlePath,
         game_exe: instance.executablePath,
@@ -211,6 +284,13 @@ function AppContent() {
         screenshot_target: instance.screenshotTarget === 'focused' ? 'focused' : 'game',
         locale: instance.locale || config.defaultLocale || 'zh_CN.UTF-8',
         wine_debug: (instance.wineDebug || config.enableWineDebugLog) ? '+err,+warn' : '-all',
+        retina_mode: (instance.runMode || 'crossover') === 'crossover'
+          ? (instance.retinaMode === 'on'
+              ? 'on'
+              : instance.retinaMode === 'off'
+                ? 'off'
+                : (config.defaultRetinaMode ?? true) ? 'on' : 'off')
+          : undefined,
       });
       showToast(`${instance.name} 启动成功 (PID: ${response})`, "success");
 
@@ -269,38 +349,123 @@ function AppContent() {
     }
   };
 
-  // 注册/更新全局截屏快捷键（shortcutRev 用于设置页退出录制态后强制重注册）
+  const handleGlobalVoiceReplay = async () => {
+    try {
+      const res = await BackendService.captureVoiceReplay(activeInstance?.id || "");
+      const name = instances.find(i => i.id === res.instanceId)?.name;
+      showToast(
+        `${name ? name + " " : ""}台词语音已截取 (${res.clip.durationSec.toFixed(1)}s)${res.clip.isCloud ? " · 已上云" : ""}`,
+        "success"
+      );
+      window.dispatchEvent(new CustomEvent("asumigal-voices-changed", { detail: { instanceId: res.instanceId } }));
+    } catch (error) {
+      showToast(`${error}`, "error");
+    }
+  };
+
+  const handleGlobalVoiceRecord = async () => {
+    try {
+      const res = await BackendService.toggleVoiceRecording(activeInstance?.id || "");
+      if (res.recording) {
+        showToast("开始录制游戏语音（再按一次结束并分离 BGM）", "info");
+      } else if (res.capture) {
+        const name = instances.find(i => i.id === res.capture!.instanceId)?.name;
+        showToast(
+          `${name ? name + " " : ""}台词语音已保存 (${res.capture.clip.durationSec.toFixed(1)}s)${res.capture.clip.isCloud ? " · 已上云" : ""}`,
+          "success"
+        );
+        window.dispatchEvent(new CustomEvent("asumigal-voices-changed", { detail: { instanceId: res.capture.instanceId } }));
+      }
+    } catch (error) {
+      showToast(`${error}`, "error");
+    }
+  };
+
+  // 监听后台云端截图更新与语音变更事件
+  useEffect(() => {
+    let u1: (() => void) | undefined;
+    let u2: (() => void) | undefined;
+    listen<{ instanceId?: string }>("screenshots-cloud-updated", (e) => {
+      window.dispatchEvent(new CustomEvent("asumigal-screenshots-changed", { detail: e.payload }));
+    }).then(fn => { u1 = fn; }).catch(() => {});
+    listen<{ instanceId?: string }>("voices-changed", (e) => {
+      window.dispatchEvent(new CustomEvent("asumigal-voices-changed", { detail: e.payload }));
+    }).then(fn => { u2 = fn; }).catch(() => {});
+    return () => {
+      if (u1) u1();
+      if (u2) u2();
+    };
+  }, []);
+
+  // 注册/更新全局快捷键（截图 + 语音回溯 + 语音起止录制）
   const globalCaptureRef = useRef(handleGlobalCapture);
   globalCaptureRef.current = handleGlobalCapture;
-  const [shortcutRev, setShortcutRev] = useState(0);
+  const globalVoiceReplayRef = useRef(handleGlobalVoiceReplay);
+  globalVoiceReplayRef.current = handleGlobalVoiceReplay;
+  const globalVoiceRecordRef = useRef(handleGlobalVoiceRecord);
+  globalVoiceRecordRef.current = handleGlobalVoiceRecord;
+
+  const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
+  const shortcutQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const shortcutGenRef = useRef(0);
+
   useEffect(() => {
-    const onRe = () => setShortcutRev(v => v + 1);
-    window.addEventListener("asumigal-shortcut-reregister", onRe);
-    return () => window.removeEventListener("asumigal-shortcut-reregister", onRe);
+    const onRecording = (e: Event) => {
+      const active = Boolean((e as CustomEvent<{ active?: boolean }>).detail?.active);
+      setIsRecordingShortcut(active);
+    };
+    window.addEventListener("asumigal-shortcut-recording", onRecording);
+    return () => window.removeEventListener("asumigal-shortcut-recording", onRecording);
   }, []);
+
   useEffect(() => {
-    const acc = (config.screenshotShortcut || "cmd+alt+s").trim();
-    if (!acc) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        await unregisterAll();
-        if (cancelled) return;
-        await register(acc, (event) => {
-          if (event.state === "Pressed") globalCaptureRef.current();
-        });
-      } catch (error) {
-        if (!cancelled) {
-          console.error("快捷键注册失败:", error);
-          showToast(`截图快捷键注册失败: ${error}`, "error");
-        }
-      }
-    })();
     return () => {
-      cancelled = true;
       unregisterAll().catch(() => {});
     };
-  }, [config.screenshotShortcut, shortcutRev]);
+  }, []);
+
+  useEffect(() => {
+    const shotAcc = (config.screenshotShortcut || "cmd+alt+s").trim();
+    const replayAcc = (config.voiceReplayShortcut || "cmd+alt+r").trim();
+    const recordAcc = (config.voiceRecordShortcut || "cmd+alt+v").trim();
+    const gen = ++shortcutGenRef.current;
+
+    shortcutQueueRef.current = shortcutQueueRef.current.then(async () => {
+      try {
+        await unregisterAll();
+      } catch {
+        // ignore unregister errors when nothing is registered
+      }
+      if (gen !== shortcutGenRef.current || isRecordingShortcut) return;
+
+      const entries: Array<{ label: string; acc: string; handler: () => void }> = [
+        { label: "截屏", acc: shotAcc, handler: () => globalCaptureRef.current() },
+        { label: "语音回溯", acc: replayAcc, handler: () => globalVoiceReplayRef.current() },
+        { label: "语音录制", acc: recordAcc, handler: () => globalVoiceRecordRef.current() },
+      ];
+      const registered = new Set<string>();
+      const failed: string[] = [];
+
+      for (const item of entries) {
+        if (gen !== shortcutGenRef.current) return;
+        const norm = item.acc.toLowerCase();
+        if (!norm || registered.has(norm)) continue;
+        registered.add(norm);
+        try {
+          await register(item.acc, (event) => {
+            if (event.state === "Pressed") item.handler();
+          });
+        } catch (error) {
+          console.error(`快捷键 [${item.label}: ${item.acc}] 注册失败:`, error);
+          failed.push(`${item.label}(${item.acc})`);
+        }
+      }
+
+      if (gen === shortcutGenRef.current && failed.length > 0) {
+        showToast(`以下全局快捷键注册失败（可能被系统或其他应用占用）：${failed.join("、")}`, "error");
+      }
+    });
+  }, [config.screenshotShortcut, config.voiceReplayShortcut, config.voiceRecordShortcut, isRecordingShortcut]);
 
   // ===== 外部命令行调用（CLI）=====
   // 冷启动：从后端取待处理命令；热启动：监听二次调用转发来的事件

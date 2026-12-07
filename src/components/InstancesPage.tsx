@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
-import { Plus, Box, Boxes, Save, Trash2, FolderOpen, Play, Settings, Search, X, Loader2, ArrowLeft, ArrowLeftRight, Image as ImageIcon, ChevronDown, CheckCircle, AlertCircle, FileCode2, HardDrive, Laptop, Star, Gamepad2, Flag, ArrowDownWideNarrow, SlidersHorizontal, List, LayoutGrid, Ellipsis, Pencil, Camera, Info, Monitor, LayoutDashboard, Terminal } from "lucide-react";
+import { Plus, Box, Boxes, Save, Trash2, FolderOpen, Play, Settings, Search, X, Loader2, ArrowLeft, ArrowLeftRight, Image as ImageIcon, ChevronDown, CheckCircle, AlertCircle, FileCode2, HardDrive, Laptop, Star, Gamepad2, Flag, ArrowDownWideNarrow, SlidersHorizontal, List, LayoutGrid, Ellipsis, Pencil, Camera, Info, Monitor, LayoutDashboard, Terminal, Cloud, CloudUpload, Volume2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "./ToastProvider";
@@ -11,8 +12,10 @@ import { Tooltip } from "./Tooltip";
 import { SidebarNavItem } from "./SidebarNavItem";
 import { InstanceOverview } from "./InstanceOverview";
 import { GameLogPanel } from "./GameLogPanel";
+import { SaveSyncPanel } from "./SaveSyncPanel";
+import { VoiceClipsPanel } from "./VoiceClipsPanel";
 import { BackendService } from "../services/backend";
-import { GameInstance, SearchResult, ScreenshotItem, BatchItem, GameFileStatus } from "../types/instance";
+import { GameInstance, SearchResult, ScreenshotItem, BatchItem, GameFileStatus, RetinaModeSetting } from "../types/instance";
 import clsx from "clsx";
 
 export type { GameInstance } from "../types/instance";
@@ -32,7 +35,7 @@ interface InstancesPageProps {
 type ImportState = 'none' | 'choice' | 'search_params' | 'search_results' | 'manual_form';
 type ViewMode = 'list' | 'grid';
 type SortMode = 'recent' | 'name';
-export type DetailTab = 'overview' | 'basic' | 'launch' | 'screenshots' | 'logs';
+export type DetailTab = 'overview' | 'basic' | 'launch' | 'saves' | 'screenshots' | 'voices' | 'logs';
 
 interface FilterState {
   crossover: boolean;
@@ -115,6 +118,9 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
   const [screenshots, setScreenshots] = useState<ScreenshotItem[]>([]);
   const [screenshotsId, setScreenshotsId] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
+  const [isSyncingCloudShots, setIsSyncingCloudShots] = useState(false);
+  const [cloudSyncProgress, setCloudSyncProgress] = useState<{ current: number; total: number } | null>(null);
+  const [resolvingPreviewHd, setResolvingPreviewHd] = useState(false);
   const [previewShot, setPreviewShot] = useState<ScreenshotItem | null>(null);
   const [isDeletingShot, setIsDeletingShot] = useState(false);
 
@@ -294,10 +300,85 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
     }
   };
 
-  const handleSetShotAsCover = (shot: ScreenshotItem) => {
-    setFormData(prev => ({ ...prev, backgroundImage: convertFileSrc(shot.filePath) }));
-    setPreviewShot(null);
-    showToast("已设为封面", "success");
+  const handleSetShotAsCover = async (shot: ScreenshotItem) => {
+    try {
+      const hdPath = shot.hasLocalOriginal && shot.filePath
+        ? shot.filePath
+        : await BackendService.resolveScreenshotHd({
+            instanceId: selectedId || "",
+            executablePath: shotExePath,
+            customScreenshotDir: customShotDir,
+            fileName: shot.fileName,
+          });
+      setFormData(prev => ({ ...prev, backgroundImage: convertFileSrc(hdPath) }));
+      setPreviewShot(null);
+      showToast("已设为封面", "success");
+    } catch (e) {
+      showToast(`拉取高清原图失败: ${e}`, "error");
+    }
+  };
+
+  const handleOpenPreviewShot = async (shot: ScreenshotItem) => {
+    setPreviewShot(shot);
+    if (!shot.hasLocalOriginal && selectedId) {
+      setResolvingPreviewHd(true);
+      try {
+        const hdPath = await BackendService.resolveScreenshotHd({
+          instanceId: selectedId,
+          executablePath: shotExePath,
+          customScreenshotDir: customShotDir,
+          fileName: shot.fileName,
+        });
+        const updated: ScreenshotItem = { ...shot, filePath: hdPath, hasLocalOriginal: true };
+        setPreviewShot(prev => (prev && prev.fileName === shot.fileName ? updated : prev));
+        setScreenshots(prev => prev.map(s => (s.fileName === shot.fileName ? updated : s)));
+      } catch (e) {
+        showToast(`从云端拉取高清原图失败: ${e}`, "error");
+      } finally {
+        setResolvingPreviewHd(false);
+      }
+    }
+  };
+
+  // 监听批量迁移上云进度事件
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ instanceId: string; current: number; total: number; fileName: string }>(
+      "screenshots-sync-progress",
+      (e) => {
+        if (selectedId && e.payload.instanceId === selectedId) {
+          setCloudSyncProgress({ current: e.payload.current, total: e.payload.total });
+        }
+      }
+    )
+      .then((fn) => { unlisten = fn; })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [selectedId]);
+
+  const handleSyncLocalShotsToCloud = async () => {
+    if (!selectedId) return;
+    setIsSyncingCloudShots(true);
+    setCloudSyncProgress(null);
+    try {
+      const count = await BackendService.syncLocalScreenshotsToCloud({
+        instanceId: selectedId,
+        executablePath: shotExePath,
+        customScreenshotDir: customShotDir,
+      });
+      showToast(
+        count > 0 ? `已将 ${count} 张本地截图迁移至云端 WebDAV` : "本地没有待上传的新截图",
+        count > 0 ? "success" : "info"
+      );
+      await loadScreenshots(selectedId, shotExePath, customShotDir);
+    } catch (e) {
+      showToast(`${e}`, "error");
+    } finally {
+      setIsSyncingCloudShots(false);
+      setCloudSyncProgress(null);
+    }
   };
 
   const formatShotTime = (t: number) => {
@@ -935,7 +1016,9 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
                 <DetailTabButton label="启动设置" icon={<SlidersHorizontal size={15} />} active={detailTab === 'launch'} onClick={() => setDetailTab('launch')} />
                 {selectedId && (
                   <>
+                    <DetailTabButton label="存档" icon={<Cloud size={15} />} active={detailTab === 'saves'} onClick={() => setDetailTab('saves')} />
                     <DetailTabButton label="截图" icon={<Camera size={15} />} active={detailTab === 'screenshots'} onClick={() => setDetailTab('screenshots')} />
+                    <DetailTabButton label="语音" icon={<Volume2 size={15} />} active={detailTab === 'voices'} onClick={() => setDetailTab('voices')} />
                     <DetailTabButton label="日志" icon={<Terminal size={15} />} active={detailTab === 'logs'} onClick={() => setDetailTab('logs')} />
                   </>
                 )}
@@ -948,8 +1031,20 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
                     screenshots={screenshots}
                     onSwitchTab={(t) => setDetailTab(t)}
                     onOpenFolder={() => handleOpenExecutableFolder(formData.executablePath || '')}
-                    onPreviewScreenshot={(shot) => setPreviewShot(shot)}
+                    onPreviewScreenshot={(shot) => handleOpenPreviewShot(shot)}
                   />
+                )}
+
+                {detailTab === 'saves' && selectedId && (
+                  <SaveSyncPanel
+                    instanceId={selectedId}
+                    formData={formData}
+                    onUpdateFormData={(updates) => setFormData(prev => ({ ...prev, ...updates }))}
+                  />
+                )}
+
+                {detailTab === 'voices' && selectedId && (
+                  <VoiceClipsPanel instanceId={selectedId} />
                 )}
 
                 {detailTab === 'logs' && selectedId && (
@@ -1139,6 +1234,23 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
                         >
                           <FolderOpen size={18} />
                         </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="min-w-0">
+                      <label className="block text-sm font-medium mb-2 truncate">高分屏渲染 (CrossOver Retina Mode)</label>
+                      <div className="relative">
+                        <select
+                          value={formData.retinaMode || 'inherit'}
+                          onChange={e => setFormData({ ...formData, retinaMode: e.target.value as RetinaModeSetting })}
+                          className="w-full bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 rounded-lg px-4 py-2 pr-8 outline-none appearance-none transition-colors truncate"
+                        >
+                          <option value="inherit">跟随全局默认 ({(config.defaultRetinaMode ?? true) ? '开启' : '关闭'})</option>
+                          <option value="on">开启 Retina 高清渲染 · 推荐</option>
+                          <option value="off">关闭 Retina · 兼容旧游戏窗口偏移</option>
+                        </select>
+                        <DropdownArrow />
                       </div>
                     </div>
                   </div>
@@ -1371,11 +1483,27 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
                         <div className="text-xs text-gray-400 truncate" title={`截图保存位置: ${shotSaveDir || '未设置'}`}>
                           保存位置：{shotSaveDir || '未设置'}
                         </div>
-                        <Tooltip label={shotExePath ? "截取当前游戏窗口" : (customShotDir ? "未设置可执行文件路径，将按窗口特征匹配目标" : "请先设置可执行文件路径或启用自定义截图存放路径")}>
-                          <button onClick={handleCaptureCurrent} disabled={isCapturing || (!shotExePath && !customShotDir)} className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-60 transition-colors text-sm shrink-0">
-                            {isCapturing ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />} 截取游戏窗口
-                          </button>
-                        </Tooltip>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Tooltip label="将本地目录中现有的截图批量上传到 WebDAV，并按保留策略释放本地空间">
+                            <button
+                              onClick={handleSyncLocalShotsToCloud}
+                              disabled={isSyncingCloudShots || (!shotExePath && !customShotDir)}
+                              className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 rounded-lg hover:bg-indigo-500/20 disabled:opacity-50 transition-colors text-sm shrink-0"
+                            >
+                              {isSyncingCloudShots ? <Loader2 size={14} className="animate-spin" /> : <CloudUpload size={14} />}
+                              {isSyncingCloudShots
+                                ? (cloudSyncProgress && cloudSyncProgress.total > 0
+                                    ? `迁移中 ${cloudSyncProgress.current}/${cloudSyncProgress.total}`
+                                    : "迁移中...")
+                                : "迁移上云"}
+                            </button>
+                          </Tooltip>
+                          <Tooltip label={shotExePath ? "截取当前游戏窗口" : (customShotDir ? "未设置可执行文件路径，将按窗口特征匹配目标" : "请先设置可执行文件路径或启用自定义截图存放路径")}>
+                            <button onClick={handleCaptureCurrent} disabled={isCapturing || (!shotExePath && !customShotDir)} className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-60 transition-colors text-sm shrink-0">
+                              {isCapturing ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />} 截取游戏窗口
+                            </button>
+                          </Tooltip>
+                        </div>
                       </div>
                       {!shotExePath && !customShotDir ? (
                         <div className="aspect-video w-full rounded-xl border border-dashed border-black/15 dark:border-white/15 flex flex-col items-center justify-center text-gray-400">
@@ -1394,8 +1522,21 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
                       ) : (
                         <div className="grid grid-cols-3 gap-3 max-h-[320px] overflow-y-auto custom-scrollbar pr-1">
                           {screenshots.map(shot => (
-                            <button key={shot.fileName} onClick={() => setPreviewShot(shot)} className="group relative aspect-video rounded-lg overflow-hidden border border-black/10 dark:border-white/10 bg-black/5 dark:bg-black/30 hover:ring-2 hover:ring-blue-500 transition-all">
-                              <img src={convertFileSrc(shot.filePath)} className="w-full h-full object-cover group-hover:scale-105 transition-transform" alt={shot.fileName} />
+                            <button key={shot.fileName} onClick={() => handleOpenPreviewShot(shot)} className="group relative aspect-video rounded-lg overflow-hidden border border-black/10 dark:border-white/10 bg-black/5 dark:bg-black/30 hover:ring-2 hover:ring-blue-500 transition-all">
+                              {(shot.thumbPath || shot.filePath) ? (
+                                <img src={convertFileSrc(shot.thumbPath || shot.filePath)} className="w-full h-full object-cover group-hover:scale-105 transition-transform" alt={shot.fileName} />
+                              ) : (
+                                <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs gap-1">
+                                  <Cloud size={20} />
+                                  <span>云端原图</span>
+                                </div>
+                              )}
+                              {shot.isCloud && (
+                                <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] flex items-center gap-0.5 backdrop-blur-sm">
+                                  <Cloud size={10} />
+                                  {shot.hasLocalOriginal ? "双端" : "云端"}
+                                </div>
+                              )}
                               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pt-4 pb-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                 <span className="text-[10px] text-white/90 truncate block">{formatShotTime(shot.time)}</span>
                               </div>
@@ -2057,8 +2198,19 @@ export function InstancesPage({ instances, setInstances, onLaunch, settingsTarge
               onClick={e => e.stopPropagation()}
               className="bg-white dark:bg-[#1e1e1e] rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-white/10"
             >
-              <div className="max-h-[68vh] overflow-y-auto custom-scrollbar bg-black/40 flex items-center justify-center">
-                <img src={convertFileSrc(previewShot.filePath)} className="max-w-full max-h-[60vh] object-contain" alt={previewShot.fileName} />
+              <div className="max-h-[68vh] overflow-y-auto custom-scrollbar bg-black/40 flex items-center justify-center relative min-h-[240px]">
+                {previewShot.filePath ? (
+                  <img src={convertFileSrc(previewShot.filePath)} className="max-w-full max-h-[60vh] object-contain" alt={previewShot.fileName} />
+                ) : (
+                  <div className="py-16 text-white/70 text-sm flex items-center gap-2">
+                    <Loader2 size={18} className="animate-spin" /> 正在从云端拉取高清原图...
+                  </div>
+                )}
+                {resolvingPreviewHd && previewShot.filePath && (
+                  <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/70 text-white text-xs flex items-center gap-1.5 backdrop-blur-sm">
+                    <Loader2 size={12} className="animate-spin" /> 正在拉取高清原图…
+                  </div>
+                )}
               </div>
               <div className="px-5 py-3 border-t border-black/10 dark:border-white/10 flex items-center justify-between gap-3 bg-black/5 dark:bg-white/5">
                 <span className="text-xs text-gray-500 truncate">{previewShot.fileName} · {formatShotTime(previewShot.time)}</span>

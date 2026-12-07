@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import {
   Clock,
   Calendar,
   Flame,
   Camera,
+  Cloud,
   SlidersHorizontal,
   Terminal,
   FolderOpen,
@@ -25,6 +27,8 @@ interface InstanceOverviewProps {
   onPreviewScreenshot: (shot: ScreenshotItem) => void;
 }
 
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
 export function InstanceOverview({
   instance,
   screenshots,
@@ -33,6 +37,43 @@ export function InstanceOverview({
   onPreviewScreenshot,
 }: InstanceOverviewProps) {
   const [slideIdx, setSlideIdx] = useState(0);
+  const [hoveredCell, setHoveredCell] = useState<{
+    dateKey: string;
+    weekday: string;
+    seconds: number;
+    anchorX: number;
+    clampedX: number;
+    top: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!hoveredCell) return;
+    const clear = () => setHoveredCell(null);
+    window.addEventListener("scroll", clear, true);
+    window.addEventListener("resize", clear);
+    return () => {
+      window.removeEventListener("scroll", clear, true);
+      window.removeEventListener("resize", clear);
+    };
+  }, [hoveredCell]);
+
+  const showCellTooltip = (
+    el: HTMLElement,
+    cell: { dateKey: string; weekday: string; seconds: number }
+  ) => {
+    const rect = el.getBoundingClientRect();
+    const anchorX = rect.left + rect.width / 2;
+    const pad = 110;
+    const clampedX = Math.max(pad, Math.min(window.innerWidth - pad, anchorX));
+    setHoveredCell({
+      dateKey: cell.dateKey,
+      weekday: cell.weekday,
+      seconds: cell.seconds,
+      anchorX,
+      clampedX,
+      top: rect.top - 8,
+    });
+  };
 
   // 自动轮播截图相册（参考 SJMCL InstanceScreenshotsWidget）
   useEffect(() => {
@@ -66,22 +107,34 @@ export function InstanceOverview({
     return d.toLocaleDateString("zh-CN", { year: "numeric", month: "short", day: "numeric" });
   };
 
-  // 计算游玩统计与最近 24 周 (168 天) 的日历热力图数据
+  const formatPlayTimeDetail = (sec?: number) => {
+    if (!sec || sec <= 0) return "当日未游玩";
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0 && m > 0) return `游玩 ${h} 小时 ${m} 分钟`;
+    if (h > 0) return `游玩 ${h} 小时`;
+    if (m > 0 && s > 0 && m < 10) return `游玩 ${m} 分 ${s} 秒`;
+    if (m > 0) return `游玩 ${m} 分钟`;
+    return `游玩 ${s} 秒`;
+  };
+
+  // 计算游玩统计与最近 24 周 (168 天) 的日历热力图数据（每列自上而下为周一至周日）
   const heatmapStats = useMemo(() => {
     const history = instance.playHistory || {};
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
     // 对齐到本周日结束，共展示 24 列 (24 周)
-    const dayOfWeek = today.getDay(); // 0 (Sun) - 6 (Sat)
+    const monIdx = (today.getDay() + 6) % 7; // 0 (Mon) - 6 (Sun)
     const totalWeeks = 24;
     const totalDays = totalWeeks * 7;
     const endDay = new Date(today);
-    endDay.setDate(today.getDate() + (6 - dayOfWeek));
+    endDay.setDate(today.getDate() + (6 - monIdx));
 
     const weeks: {
       dateKey: string;
-      label: string;
+      weekday: string;
       seconds: number;
       level: 0 | 1 | 2 | 3 | 4;
       isFuture: boolean;
@@ -94,7 +147,7 @@ export function InstanceOverview({
     for (let w = totalWeeks - 1; w >= 0; w--) {
       const col: {
         dateKey: string;
-        label: string;
+        weekday: string;
         seconds: number;
         level: 0 | 1 | 2 | 3 | 4;
         isFuture: boolean;
@@ -105,6 +158,7 @@ export function InstanceOverview({
         const cellDate = new Date(endDay);
         cellDate.setDate(endDay.getDate() - offset);
         const dateKey = cellDate.toLocaleDateString("en-CA");
+        const weekday = WEEKDAYS[cellDate.getDay()];
         const isFuture = cellDate.getTime() > today.getTime();
         const sec = isFuture ? 0 : history[dateKey] || 0;
 
@@ -124,9 +178,9 @@ export function InstanceOverview({
         else if (sec >= 45 * 60 && sec < 120 * 60) level = 3;
         else if (sec >= 120 * 60) level = 4;
 
-        col.unshift({
+        col.push({
           dateKey,
-          label: `${dateKey} · ${formatDuration(sec)}`,
+          weekday,
           seconds: sec,
           level,
           isFuture,
@@ -155,6 +209,11 @@ export function InstanceOverview({
         : "CrossOver (Wine)";
 
   const currentShot = screenshots[slideIdx] || screenshots[0];
+  const currentShotSrc = currentShot
+    ? currentShot.hasLocalOriginal && currentShot.filePath
+      ? currentShot.filePath
+      : currentShot.thumbPath || currentShot.filePath || ""
+    : "";
 
   const cardBase =
     "rounded-xl border border-slate-300/70 dark:border-white/[0.08] bg-white/85 dark:bg-[#1b1e28]/85 p-4 shadow-sm transition-all";
@@ -249,10 +308,20 @@ export function InstanceOverview({
                 {week.map((cell) => (
                   <div
                     key={cell.dateKey}
-                    title={cell.isFuture ? "" : cell.label}
+                    tabIndex={cell.isFuture ? -1 : 0}
+                    aria-label={
+                      cell.isFuture
+                        ? undefined
+                        : `${cell.dateKey} ${cell.weekday} ${formatPlayTimeDetail(cell.seconds)}`
+                    }
+                    onMouseEnter={(e) => !cell.isFuture && showCellTooltip(e.currentTarget, cell)}
+                    onMouseLeave={() => setHoveredCell(null)}
+                    onFocus={(e) => !cell.isFuture && showCellTooltip(e.currentTarget, cell)}
+                    onBlur={() => setHoveredCell(null)}
                     className={clsx(
                       "w-2.5 h-2.5 rounded-[3px] transition-transform",
-                      !cell.isFuture && "hover:scale-125",
+                      !cell.isFuture &&
+                        "cursor-pointer hover:scale-125 hover:ring-2 hover:ring-indigo-400/70 focus:outline-none focus:ring-2 focus:ring-indigo-400",
                       cell.isFuture
                         ? "opacity-0 pointer-events-none"
                         : cell.level === 0
@@ -295,12 +364,19 @@ export function InstanceOverview({
               onClick={() => onPreviewScreenshot(currentShot)}
               className="group relative aspect-video w-full rounded-lg overflow-hidden bg-slate-900/20 cursor-pointer border border-slate-300/40 dark:border-white/5"
             >
-              <img
-                key={currentShot.filePath}
-                src={convertFileSrc(currentShot.filePath)}
-                alt={currentShot.fileName}
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-              />
+              {currentShotSrc ? (
+                <img
+                  key={currentShot.fileName}
+                  src={convertFileSrc(currentShotSrc)}
+                  alt={currentShot.fileName}
+                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs gap-1.5">
+                  <Cloud size={24} />
+                  <span>云端原图（点击拉取预览）</span>
+                </div>
+              )}
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-3 py-2 flex items-center justify-between">
                 <span className="text-[11px] text-white/90 truncate">{currentShot.fileName}</span>
                 {screenshots.length > 1 && (
@@ -387,6 +463,34 @@ export function InstanceOverview({
           </div>
         </div>
       </div>
+
+      {hoveredCell &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              left: hoveredCell.clampedX,
+              top: hoveredCell.top,
+            }}
+            className="pointer-events-none fixed z-[9999] -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md bg-slate-900 dark:bg-slate-800 border border-white/10 px-2.5 py-1.5 text-xs text-white shadow-lg"
+          >
+            <span className="font-semibold text-white">
+              {formatPlayTimeDetail(hoveredCell.seconds)}
+            </span>
+            <span className="mx-1.5 text-slate-400">·</span>
+            <span className="text-slate-300">
+              {hoveredCell.dateKey} {hoveredCell.weekday}
+            </span>
+            <span
+              style={{
+                left: `calc(50% + ${hoveredCell.anchorX - hoveredCell.clampedX}px)`,
+              }}
+              className="absolute top-full -translate-x-1/2 border-4 border-transparent border-t-slate-900 dark:border-t-slate-800"
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

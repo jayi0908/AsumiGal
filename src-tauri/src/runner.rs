@@ -26,6 +26,8 @@ pub struct WineConfig {
     pub locale: Option<String>,
     /// Wine 调试日志级别："-all" | "+err,+warn"
     pub wine_debug: Option<String>,
+    /// CrossOver Retina 高分屏模式："on" | "off" | "keep"
+    pub retina_mode: Option<String>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1116,6 +1118,32 @@ pub async fn launch_game(app: AppHandle, instance_id: String, config: WineConfig
         .and_then(|n| n.to_str())
         .ok_or("无法解析容器名称")?;
 
+    // 按配置同步容器的 RetinaMode（仅在当前注册表值不一致时调用 wine reg add，正常启动零开销）
+    if !config.dry_run_active.unwrap_or(false) {
+        if let Some(mode_str) = config.retina_mode.as_deref().map(str::trim) {
+            if mode_str == "on" || mode_str == "off" {
+                let want_enable = mode_str == "on";
+                match apply_bottle_retina_mode(&crossover_bin, bottle_name, &bottle_path_buf, want_enable) {
+                    Ok(true) => append_instance_log(
+                        Some(&app),
+                        &instance_id,
+                        format!(
+                            "[AsumiGal] 已切换容器 {} 的 Retina 高分屏渲染为: {}",
+                            bottle_name,
+                            if want_enable { "开启 (y)" } else { "关闭 (n)" }
+                        ),
+                    ),
+                    Ok(false) => {}
+                    Err(e) => append_instance_log(
+                        Some(&app),
+                        &instance_id,
+                        format!("[AsumiGal] 警告: {}", e),
+                    ),
+                }
+            }
+        }
+    }
+
     let locale_val = config
         .locale
         .as_deref()
@@ -1443,6 +1471,122 @@ pub async fn stop_game(instance_id: String, config: WineConfig) -> Result<Vec<u3
     Ok(killed)
 }
 
+/// 从 user.reg 内容解析 [Software\\Wine\\Mac Driver] 下的 RetinaMode 状态
+fn parse_wine_mac_driver_retina_mode(reg_content: &str) -> Option<bool> {
+    let mut in_section = false;
+    for raw_line in reg_content.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') {
+            in_section = line
+                .to_ascii_lowercase()
+                .starts_with(r"[software\\wine\\mac driver]");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim().trim_matches('"');
+            if key.eq_ignore_ascii_case("RetinaMode") {
+                let val = v.trim().trim_matches('"');
+                if val.eq_ignore_ascii_case("y") {
+                    return Some(true);
+                }
+                if val.eq_ignore_ascii_case("n") {
+                    return Some(false);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 读取 CrossOver 容器当前是否启用了 RetinaMode
+pub fn read_bottle_retina_mode(bottle_path: &Path) -> Option<bool> {
+    let user_reg = bottle_path.join("user.reg");
+    let bytes = fs::read(user_reg).ok()?;
+    let content = String::from_utf8_lossy(&bytes);
+    parse_wine_mac_driver_retina_mode(&content)
+}
+
+/// 通过 CrossOver 的 wine reg add 安全切换容器 RetinaMode（避免 wineserver 内存缓存覆盖手改文件）
+/// 返回 Ok(true) 表示实际执行了切换，Ok(false) 表示当前已处于目标状态（无需操作）
+fn apply_bottle_retina_mode(
+    crossover_bin: &Path,
+    bottle_name: &str,
+    bottle_path: &Path,
+    enable: bool,
+) -> Result<bool, String> {
+    if read_bottle_retina_mode(bottle_path) == Some(enable) {
+        return Ok(false);
+    }
+    let val = if enable { "y" } else { "n" };
+    let output = Command::new(crossover_bin)
+        .env("CX_BOTTLE", bottle_name)
+        .env("WINEPREFIX", bottle_path)
+        .env("WINEDEBUG", "-all")
+        .args([
+            "reg",
+            "add",
+            r"HKCU\Software\Wine\Mac Driver",
+            "/v",
+            "RetinaMode",
+            "/t",
+            "REG_SZ",
+            "/d",
+            val,
+            "/f",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("调用 wine reg add 失败: {}", e))?;
+
+    if output.status.success() {
+        Ok(true)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("设置容器 Retina 模式失败: {}", stderr))
+    }
+}
+
+#[command]
+pub fn get_bottle_retina_mode(bottle_path: String) -> Result<Option<bool>, String> {
+    let path = expand_tilde(bottle_path.trim());
+    Ok(read_bottle_retina_mode(&path))
+}
+
+#[command]
+pub async fn set_bottle_retina_mode(
+    crossover_app_path: String,
+    bottle_path: String,
+    enabled: bool,
+) -> Result<bool, String> {
+    let crossover_bin = expand_tilde(crossover_app_path.trim())
+        .join("Contents/SharedSupport/CrossOver/bin/wine");
+    if !crossover_bin.exists() {
+        return Err(format!(
+            "未找到 CrossOver 核心文件，请检查设置路径: {:?}",
+            crossover_bin
+        ));
+    }
+    let bottle_path_buf = expand_tilde(bottle_path.trim());
+    if !bottle_path_buf.is_dir() {
+        return Err(format!("找不到指定的 CrossOver 容器目录: {:?}", bottle_path_buf));
+    }
+    let bottle_name = bottle_path_buf
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无法解析容器名称".to_string())?
+        .to_string();
+
+    tokio::task::spawn_blocking(move || {
+        apply_bottle_retina_mode(&crossover_bin, &bottle_name, &bottle_path_buf, enabled)
+    })
+    .await
+    .map_err(|e| format!("切换 Retina 模式任务异常: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1479,5 +1623,36 @@ mod tests {
             loader,
             &[]
         ));
+    }
+
+    #[test]
+    fn test_parse_wine_mac_driver_retina_mode() {
+        let reg_on = r#"
+[Software\\Wine\\Mac Driver] 1791279164
+#time=1dd5575a4034226
+"AllowSetGamma"=dword:00000000
+"RetinaMode"="y"
+
+[Software\\Wine\\Systray] 1766325817
+"#;
+        assert_eq!(parse_wine_mac_driver_retina_mode(reg_on), Some(true));
+
+        let reg_off = r#"
+[Software\\Wine\\Mac Driver] 1791279164
+"RetinaMode"="n"
+"#;
+        assert_eq!(parse_wine_mac_driver_retina_mode(reg_off), Some(false));
+
+        let reg_missing = r#"
+[Software\\Wine\\Mac Driver] 1791279164
+"AllowSetGamma"=dword:00000000
+"#;
+        assert_eq!(parse_wine_mac_driver_retina_mode(reg_missing), None);
+
+        let reg_other_section = r#"
+[Software\\Wine\\Other] 1791279164
+"RetinaMode"="y"
+"#;
+        assert_eq!(parse_wine_mac_driver_retina_mode(reg_other_section), None);
     }
 }

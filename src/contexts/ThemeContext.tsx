@@ -28,7 +28,10 @@ export interface AppConfig {
   defaultDiskGameRoot: string; // 默认硬盘游戏根目录
   defaultLocalGameRoot: string; // 默认本机游戏根目录
   screenshotShortcut: string; // 全局截屏快捷键（Tauri 加速器格式，如 cmd+alt+s）
+  voiceReplayShortcut: string; // 台词语音回溯截取快捷键（如 cmd+alt+r）
+  voiceRecordShortcut: string; // 台词语音起止录制快捷键（如 cmd+alt+v）
   defaultLocale: string; // 全局默认区域语言 (zh_CN.UTF-8 / ja_JP.UTF-8)
+  defaultRetinaMode: boolean; // CrossOver 默认开启 Retina 高分屏渲染
   enableWineDebugLog: boolean; // 全局开启 Wine 诊断日志 (+err,+warn)
   autoPopupCrashLog: boolean; // 启动后 6 秒内异常退出自动弹出日志诊断窗口
   onGameLaunchAction: LauncherActionOnLaunch; // 启动游戏后启动器窗口行为
@@ -56,7 +59,10 @@ const DEFAULT_CONFIG: AppConfig = {
   defaultDiskGameRoot: "",
   defaultLocalGameRoot: "",
   screenshotShortcut: "cmd+alt+s",
+  voiceReplayShortcut: "cmd+alt+r",
+  voiceRecordShortcut: "cmd+alt+v",
   defaultLocale: "zh_CN.UTF-8",
+  defaultRetinaMode: true,
   enableWineDebugLog: false,
   autoPopupCrashLog: true,
   onGameLaunchAction: "keep",

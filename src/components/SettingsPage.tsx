@@ -26,26 +26,54 @@ import {
   RotateCcw,
   AppWindow,
   ChevronDown,
+  Cloud,
+  Volume2,
+  HardDrive,
+  Loader2,
+  Download,
 } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { WebDavConfig, VocalModelStatus } from "../types/instance";
 import { open } from "@tauri-apps/plugin-dialog";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import { SidebarNavItem } from "./SidebarNavItem";
 import { useToast } from "./ToastProvider";
 import { BackendService } from "../services/backend";
 import { clsx } from "clsx";
 
 const DEFAULT_SCREENSHOT_SHORTCUT = "cmd+alt+s";
+const DEFAULT_VOICE_REPLAY_SHORTCUT = "cmd+alt+r";
+const DEFAULT_VOICE_RECORD_SHORTCUT = "cmd+alt+v";
+
+const DEFAULT_WEBDAV_CONFIG: WebDavConfig = {
+  enabled: false,
+  serverUrl: "",
+  baseDir: "/AsumiGal",
+  username: "",
+  bypassProxy: true,
+  screenshotCloudEnabled: true,
+  screenshotRetention: "keep_cache_mb",
+  screenshotCacheMb: 500,
+  saveSyncEnabled: true,
+  saveAutoBackupOnExit: true,
+  savePreLaunchCheck: true,
+  saveMaxBackups: 10,
+  voiceCloudEnabled: true,
+  voiceSeparationMode: "spectral_fast",
+  voiceFormat: "flac",
+  voiceReplaySeconds: 15,
+};
 
 function buildAccelerator(e: KeyboardEvent): string | null {
-  const keyMap: Record<string, string> = {
-    " ": "space",
+  const codeMap: Record<string, string> = {
+    Space: "space",
     ArrowUp: "up",
     ArrowDown: "down",
     ArrowLeft: "left",
     ArrowRight: "right",
     Enter: "enter",
+    NumpadEnter: "numpadenter",
     Tab: "tab",
     Backspace: "backspace",
     Delete: "delete",
@@ -66,12 +94,53 @@ function buildAccelerator(e: KeyboardEvent): string | null {
     Equal: "equal",
     Backquote: "backquote",
   };
-  const key = e.key;
+  const keyFallbackMap: Record<string, string> = {
+    " ": "space",
+    ArrowUp: "up",
+    ArrowDown: "down",
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    Enter: "enter",
+    Tab: "tab",
+    Backspace: "backspace",
+    Delete: "delete",
+    Insert: "insert",
+    Home: "home",
+    End: "end",
+    PageUp: "pageup",
+    PageDown: "pagedown",
+    ";": "semicolon",
+    ",": "comma",
+    ".": "period",
+    "/": "slash",
+    "\\": "backslash",
+    "'": "quote",
+    "[": "bracketleft",
+    "]": "bracketright",
+    "-": "minus",
+    "=": "equal",
+    "`": "backquote",
+  };
+
   let keyPart = "";
-  if (/^[a-zA-Z]$/.test(key)) keyPart = key.toLowerCase();
-  else if (/^\d$/.test(key)) keyPart = key;
-  else if (/^f(\d{1,2})$/i.test(key)) keyPart = key.toLowerCase();
-  else keyPart = keyMap[key] ?? "";
+  const code = e.code || "";
+  if (/^Key([A-Z])$/.test(code)) {
+    keyPart = code.slice(3).toLowerCase();
+  } else if (/^Digit([0-9])$/.test(code)) {
+    keyPart = code.slice(5);
+  } else if (/^Numpad([0-9])$/.test(code)) {
+    keyPart = `numpad${code.slice(6)}`;
+  } else if (/^F([1-9]|1\d|2[0-4])$/.test(code)) {
+    keyPart = code.toLowerCase();
+  } else if (codeMap[code]) {
+    keyPart = codeMap[code];
+  } else {
+    const key = e.key;
+    if (/^[a-zA-Z]$/.test(key)) keyPart = key.toLowerCase();
+    else if (/^\d$/.test(key)) keyPart = key;
+    else if (/^f([1-9]|1\d|2[0-4])$/i.test(key)) keyPart = key.toLowerCase();
+    else keyPart = keyFallbackMap[key] ?? "";
+  }
   if (!keyPart) return null;
 
   const mods: string[] = [];
@@ -97,6 +166,7 @@ function formatAccelerator(acc: string): string {
     left: "←",
     right: "→",
     enter: "↩",
+    numpadenter: "⌤",
     tab: "⇥",
     backspace: "⌫",
     delete: "⌦",
@@ -105,6 +175,17 @@ function formatAccelerator(acc: string): string {
     end: "↘",
     pageup: "PgUp",
     pagedown: "PgDn",
+    semicolon: ";",
+    comma: ",",
+    period: ".",
+    slash: "/",
+    backslash: "\\",
+    quote: "'",
+    bracketleft: "[",
+    bracketright: "]",
+    minus: "-",
+    equal: "=",
+    backquote: "`",
   };
   return (acc || "")
     .split("+")
@@ -119,7 +200,8 @@ function formatAccelerator(acc: string): string {
     .join("");
 }
 
-type SettingTab = "general" | "global" | "appearance" | "about";
+type SettingTab = "general" | "global" | "cloud" | "appearance" | "about";
+type ShortcutKey = "screenshotShortcut" | "voiceReplayShortcut" | "voiceRecordShortcut";
 
 export function SettingsPage() {
   const { config, updateConfig, resetConfig, currentTheme } = useTheme();
@@ -128,36 +210,182 @@ export function SettingsPage() {
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const [bottles, setBottles] = useState<string[]>([]);
   const [pdVms, setPdVms] = useState<string[]>([]);
-  const [isRecordingShortcut, setIsRecordingShortcut] = useState(false);
+  const [isApplyingRetina, setIsApplyingRetina] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState<ShortcutKey | null>(null);
+
+  // 统一 WebDAV 云端存储与 AI 人声分离状态
+  const [davConfig, setDavConfig] = useState<WebDavConfig>(DEFAULT_WEBDAV_CONFIG);
+  const [davPassword, setDavPassword] = useState("");
+  const [hasSavedPassword, setHasSavedPassword] = useState(false);
+  const [isSavingDav, setIsSavingDav] = useState(false);
+  const [isTestingDav, setIsTestingDav] = useState(false);
+  const [vocalStatus, setVocalStatus] = useState<VocalModelStatus | null>(null);
+  const [isDownloadingModel, setIsDownloadingModel] = useState(false);
+  const [modelProgressText, setModelProgressText] = useState("");
 
   useEffect(() => {
-    if (!isRecordingShortcut) return;
-    unregisterAll().catch(() => {});
-    const MOD_KEYS = new Set(["Meta", "Control", "Alt", "Shift"]);
+    BackendService.getWebDavConfig()
+      .then((res) => {
+        setDavConfig({ ...DEFAULT_WEBDAV_CONFIG, ...res.config });
+        setHasSavedPassword(res.hasPassword);
+      })
+      .catch(() => {});
+    BackendService.getVocalModelStatus()
+      .then((st) => setVocalStatus(st))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ stage: string; percent: number }>("vocal-model-progress", (e) => {
+      setModelProgressText(`${e.payload.stage} (${e.payload.percent}%)`);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleSaveDavConfig = async (nextCfg?: WebDavConfig) => {
+    const targetCfg = nextCfg || davConfig;
+    setIsSavingDav(true);
+    try {
+      await BackendService.saveWebDavConfig(targetCfg, davPassword);
+      if (davPassword.length > 0) {
+        setHasSavedPassword(true);
+        setDavPassword("");
+      }
+      showToast("云端存储配置已保存", "success");
+    } catch (e) {
+      showToast(`${e}`, "error");
+    } finally {
+      setIsSavingDav(false);
+    }
+  };
+
+  const handleTestDav = async () => {
+    setIsTestingDav(true);
+    try {
+      const msg = await BackendService.testWebDavConnection({
+        serverUrl: davConfig.serverUrl,
+        baseDir: davConfig.baseDir,
+        username: davConfig.username,
+        password: davPassword,
+        bypassProxy: davConfig.bypassProxy,
+      });
+      showToast(msg, "success");
+    } catch (e) {
+      showToast(`${e}`, "error");
+    } finally {
+      setIsTestingDav(false);
+    }
+  };
+
+  const handleMountFinder = async () => {
+    try {
+      const url = await BackendService.mountWebDavInFinder();
+      showToast(`已唤起访达连接 ${url}`, "info");
+    } catch (e) {
+      showToast(`${e}`, "error");
+    }
+  };
+
+  const handleDownloadVocalModel = async () => {
+    setIsDownloadingModel(true);
+    setModelProgressText("准备下载...");
+    try {
+      const st = await BackendService.downloadVocalModel();
+      setVocalStatus(st);
+      showToast("UVR Kim_Vocal_2 人声分离模型已就绪", "success");
+    } catch (e) {
+      showToast(`下载失败: ${e}`, "error");
+    } finally {
+      setIsDownloadingModel(false);
+      setModelProgressText("");
+    }
+  };
+
+  // 通知 App.tsx 暂停/恢复全局快捷键注册（由 App.tsx 串行队列统一管理，避免并发注销/注册竞态）
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("asumigal-shortcut-recording", {
+        detail: { active: Boolean(recordingShortcut) },
+      })
+    );
+  }, [recordingShortcut]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent("asumigal-shortcut-recording", {
+          detail: { active: false },
+        })
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!recordingShortcut) return;
+    const MOD_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Process"]);
+    const MOD_CODES = new Set([
+      "MetaLeft",
+      "MetaRight",
+      "ControlLeft",
+      "ControlRight",
+      "AltLeft",
+      "AltRight",
+      "ShiftLeft",
+      "ShiftRight",
+      "CapsLock",
+    ]);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.repeat) return;
+      if (e.code === "Escape" || e.key === "Escape") {
         e.preventDefault();
-        setIsRecordingShortcut(false);
+        e.stopPropagation();
+        setRecordingShortcut(null);
         return;
       }
-      if (MOD_KEYS.has(e.key)) return;
+      if (MOD_KEYS.has(e.key) || MOD_CODES.has(e.code)) return;
       e.preventDefault();
       e.stopPropagation();
       const acc = buildAccelerator(e);
       if (!acc) {
-        showToast("请至少包含一个修饰键（Cmd / Ctrl / Alt / Shift）", "error");
+        showToast("请至少包含一个修饰键（Cmd / Ctrl / Alt / Shift）并按下有效按键", "error");
         return;
       }
-      setIsRecordingShortcut(false);
-      updateConfig({ screenshotShortcut: acc });
+      const keyName = recordingShortcut;
+      const existing: Record<ShortcutKey, string> = {
+        screenshotShortcut: (config.screenshotShortcut || DEFAULT_SCREENSHOT_SHORTCUT).toLowerCase(),
+        voiceReplayShortcut: (config.voiceReplayShortcut || DEFAULT_VOICE_REPLAY_SHORTCUT).toLowerCase(),
+        voiceRecordShortcut: (config.voiceRecordShortcut || DEFAULT_VOICE_RECORD_SHORTCUT).toLowerCase(),
+      };
+      const conflict = (Object.keys(existing) as ShortcutKey[]).some(
+        (k) => k !== keyName && existing[k] === acc.toLowerCase()
+      );
+      if (conflict) {
+        showToast("该快捷键已被其他功能占用，请更换组合键", "error");
+        return;
+      }
+      setRecordingShortcut(null);
+      updateConfig({ [keyName]: acc });
       showToast("快捷键已更新", "success");
     };
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      window.dispatchEvent(new CustomEvent("asumigal-shortcut-reregister"));
     };
-  }, [isRecordingShortcut, updateConfig, showToast]);
+  }, [
+    recordingShortcut,
+    config.screenshotShortcut,
+    config.voiceReplayShortcut,
+    config.voiceRecordShortcut,
+    updateConfig,
+    showToast,
+  ]);
 
   useEffect(() => {
     const loadFonts = async () => {
@@ -341,6 +569,12 @@ export function SettingsPage() {
             onClick={() => setActiveTab("global")}
           />
           <SidebarNavItem
+            active={activeTab === "cloud"}
+            icon={<Cloud size={17} className="text-indigo-500 shrink-0" />}
+            label="云端与媒体"
+            onClick={() => setActiveTab("cloud")}
+          />
+          <SidebarNavItem
             active={activeTab === "appearance"}
             icon={<Layout size={17} className="text-indigo-500 shrink-0" />}
             label="外观"
@@ -484,17 +718,17 @@ export function SettingsPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {isRecordingShortcut ? (
+                      {recordingShortcut === "screenshotShortcut" ? (
                         <button
                           className="px-3 py-1.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/40 animate-pulse text-xs font-medium"
-                          onClick={() => setIsRecordingShortcut(false)}
+                          onClick={() => setRecordingShortcut(null)}
                         >
                           按下快捷键… (Esc 取消)
                         </button>
                       ) : (
                         <>
                           <button
-                            onClick={() => setIsRecordingShortcut(true)}
+                            onClick={() => setRecordingShortcut("screenshotShortcut")}
                             className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-medium transition-colors"
                           >
                             重新绑定
@@ -546,10 +780,10 @@ export function SettingsPage() {
             <div className="space-y-5 max-w-3xl">
               <h1 className={headingClass}>全局游戏设置</h1>
 
-              {/* 区域语言与日志 */}
+              {/* 渲染、语言与日志 */}
               <div className={cardClass}>
                 <h3 className={subHeadingClass}>
-                  <Globe size={16} className="text-indigo-500" /> 语言与日志
+                  <Globe size={16} className="text-indigo-500" /> 渲染、语言与日志
                 </h3>
                 <div className="space-y-4">
                   <div className="flex items-center justify-between gap-6">
@@ -573,6 +807,63 @@ export function SettingsPage() {
                         <option value="en_US.UTF-8">English (en_US)</option>
                       </select>
                       <SelectChevron />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>
+                        CrossOver Retina 高分屏渲染
+                      </div>
+                      <div className={descClass}>
+                        启动游戏时自动同步容器的 RetinaMode 注册表项，避免共用容器被关闭高分屏后导致文字发糊、截图清晰度骤降
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isApplyingRetina}
+                        onClick={async () => {
+                          const targetBottle = bottles.includes(
+                            config.defaultBottle || "Default"
+                          )
+                            ? config.defaultBottle || "Default"
+                            : bottles[0] || config.defaultBottle || "Default";
+                          const enabled = config.defaultRetinaMode ?? true;
+                          setIsApplyingRetina(true);
+                          try {
+                            const changed =
+                              await BackendService.setBottleRetinaMode(
+                                config.crossoverPath,
+                                `${config.bottlesPath}/${targetBottle}`,
+                                enabled
+                              );
+                            showToast(
+                              changed
+                                ? `已为容器 ${targetBottle} ${enabled ? "开启" : "关闭"} Retina 高分屏渲染`
+                                : `容器 ${targetBottle} 已处于${enabled ? "开启" : "关闭"}状态`,
+                              "success"
+                            );
+                          } catch (e) {
+                            showToast(`${e}`, "error");
+                          } finally {
+                            setIsApplyingRetina(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 text-indigo-600 dark:text-indigo-300 text-xs font-medium transition-colors"
+                      >
+                        {isApplyingRetina ? "同步中..." : "立即应用至默认容器"}
+                      </button>
+                      <SwitchToggle
+                        checked={config.defaultRetinaMode ?? true}
+                        onChange={() =>
+                          updateConfig({
+                            defaultRetinaMode: !(
+                              config.defaultRetinaMode ?? true
+                            ),
+                          })
+                        }
+                      />
                     </div>
                   </div>
 
@@ -800,7 +1091,445 @@ export function SettingsPage() {
             </div>
           )}
 
-          {/* 3. 外观 */}
+          {/* 3. 云端与媒体 (统一 WebDAV) */}
+          {activeTab === "cloud" && (
+            <div className="space-y-5 max-w-3xl">
+              <div className="flex items-center justify-between gap-4">
+                <h1 className={headingClass}>云端与媒体</h1>
+                <button
+                  type="button"
+                  onClick={() => handleSaveDavConfig()}
+                  disabled={isSavingDav}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
+                >
+                  {isSavingDav && <Loader2 size={13} className="animate-spin" />}
+                  保存云端配置
+                </button>
+              </div>
+
+              {/* 统一 WebDAV 连接 */}
+              <div className={cardClass}>
+                <div className="flex items-center justify-between gap-4">
+                  <h3 className={clsx(subHeadingClass, "mb-0")}>
+                    <Cloud size={16} className="text-indigo-500" /> 统一 WebDAV 端点
+                  </h3>
+                  <SwitchToggle
+                    checked={davConfig.enabled}
+                    onChange={() =>
+                      setDavConfig((prev) => ({ ...prev, enabled: !prev.enabled }))
+                    }
+                  />
+                </div>
+                <div className={descClass}>
+                  高清截图、游戏存档快照与无 BGM 台词语音共用此 WebDAV 链接（密码安全存储于 macOS 系统钥匙串）
+                </div>
+
+                <div className="grid grid-cols-2 gap-3.5 pt-2">
+                  <div className="space-y-1">
+                    <label className={labelClass}>WebDAV 服务器地址</label>
+                    <input
+                      type="text"
+                      value={davConfig.serverUrl}
+                      onChange={(e) =>
+                        setDavConfig((prev) => ({ ...prev, serverUrl: e.target.value }))
+                      }
+                      placeholder="https://dav.jianguoyun.com/dav"
+                      className={inputFullClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className={labelClass}>云端根目录</label>
+                    <input
+                      type="text"
+                      value={davConfig.baseDir}
+                      onChange={(e) =>
+                        setDavConfig((prev) => ({ ...prev, baseDir: e.target.value }))
+                      }
+                      placeholder="/AsumiGal"
+                      className={inputFullClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className={labelClass}>用户名</label>
+                    <input
+                      type="text"
+                      value={davConfig.username}
+                      onChange={(e) =>
+                        setDavConfig((prev) => ({ ...prev, username: e.target.value }))
+                      }
+                      placeholder="账号 / 邮箱"
+                      className={inputFullClass}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className={labelClass}>
+                      密码 / 应用专用密码
+                      {hasSavedPassword && (
+                        <span className="ml-2 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+                          已存入钥匙串
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="password"
+                      value={davPassword}
+                      onChange={(e) => setDavPassword(e.target.value)}
+                      placeholder={
+                        hasSavedPassword ? "留空则保持已存密码不变" : "输入密码"
+                      }
+                      className={inputFullClass}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-6 pt-3 mt-1 border-t border-slate-200/80 dark:border-white/5">
+                  <div className="flex-1 min-w-0">
+                    <div className={labelClass}>绕过系统代理直连</div>
+                    <div className={descClass}>
+                      使用 123 云盘、坚果云等国内 WebDAV 时建议开启，可避免代理软件中断连接
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={davConfig.bypassProxy}
+                    onChange={() =>
+                      setDavConfig((prev) => ({
+                        ...prev,
+                        bypassProxy: !prev.bypassProxy,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center gap-2.5 pt-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleTestDav}
+                    disabled={isTestingDav || !davConfig.serverUrl.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 text-indigo-600 dark:text-indigo-300 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    {isTestingDav && <Loader2 size={13} className="animate-spin" />}
+                    测试连接并初始化目录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleMountFinder}
+                    disabled={!davConfig.serverUrl.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-slate-500/10 hover:bg-slate-500/20 disabled:opacity-50 text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <FolderOpen size={13} /> 在访达中挂载 WebDAV
+                  </button>
+                </div>
+              </div>
+
+              {/* 截图与存档策略 */}
+              <div className={cardClass}>
+                <h3 className={subHeadingClass}>
+                  <HardDrive size={16} className="text-indigo-500" /> 截图与存档云端策略
+                </h3>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-6">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>高清截图自动异步上传</div>
+                      <div className={descClass}>
+                        截屏瞬间生成轻量本地缩略图，原图在后台上传至 WebDAV，浏览大图时按需拉取
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={davConfig.screenshotCloudEnabled}
+                      onChange={() =>
+                        setDavConfig((prev) => ({
+                          ...prev,
+                          screenshotCloudEnabled: !prev.screenshotCloudEnabled,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>截图上传后的本地保留策略</div>
+                      <div className={descClass}>
+                        决定原图上传确认后是否立即释放本地空间或保留 LRU 热缓存
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="relative w-48">
+                        <select
+                          value={davConfig.screenshotRetention}
+                          onChange={(e) =>
+                            setDavConfig((prev) => ({
+                              ...prev,
+                              screenshotRetention: e.target
+                                .value as WebDavConfig["screenshotRetention"],
+                            }))
+                          }
+                          className={clsx(inputBaseClass, "w-full pr-8")}
+                        >
+                          <option value="keep_cache_mb">保留本地热缓存上限</option>
+                          <option value="release_after_upload">上传后立即释放原图</option>
+                          <option value="keep_all">本地与云端双端保留</option>
+                        </select>
+                        <SelectChevron />
+                      </div>
+                      {davConfig.screenshotRetention === "keep_cache_mb" && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={50}
+                            max={20480}
+                            value={davConfig.screenshotCacheMb}
+                            onChange={(e) =>
+                              setDavConfig((prev) => ({
+                                ...prev,
+                                screenshotCacheMb: Number(e.target.value) || 500,
+                              }))
+                            }
+                            className={clsx(inputBaseClass, "w-20 text-center")}
+                          />
+                          <span className="text-xs text-slate-500">MB</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>游戏退出后自动增量备份存档</div>
+                      <div className={descClass}>
+                        检测到存档 SHA-256 变化时自动打包 Zip 上传，最多保留 {davConfig.saveMaxBackups} 份历史快照
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={davConfig.saveAutoBackupOnExit}
+                      onChange={() =>
+                        setDavConfig((prev) => ({
+                          ...prev,
+                          saveAutoBackupOnExit: !prev.saveAutoBackupOnExit,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>启动游戏前检查云端较新存档</div>
+                      <div className={descClass}>
+                        若云端存在其他设备推送的新进度，启动前弹窗提醒拉取
+                      </div>
+                    </div>
+                    <SwitchToggle
+                      checked={davConfig.savePreLaunchCheck}
+                      onChange={() =>
+                        setDavConfig((prev) => ({
+                          ...prev,
+                          savePreLaunchCheck: !prev.savePreLaunchCheck,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 台词语音采集与去 BGM */}
+              <div className={cardClass}>
+                <h3 className={subHeadingClass}>
+                  <Volume2 size={16} className="text-indigo-500" /> 台词语音采集与去 BGM
+                </h3>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-6">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>
+                        回溯截取快捷键：
+                        <span className="font-mono text-indigo-600 dark:text-indigo-400 ml-1">
+                          {formatAccelerator(
+                            config.voiceReplayShortcut || DEFAULT_VOICE_REPLAY_SHORTCUT
+                          )}
+                        </span>
+                      </div>
+                      <div className={descClass}>
+                        瞬间截取游戏刚才播放的 {davConfig.voiceReplaySeconds} 秒音频并自动剥离 BGM
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {recordingShortcut === "voiceReplayShortcut" ? (
+                        <button
+                          className="px-3 py-1.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/40 animate-pulse text-xs font-medium"
+                          onClick={() => setRecordingShortcut(null)}
+                        >
+                          按下快捷键… (Esc)
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => setRecordingShortcut("voiceReplayShortcut")}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-medium transition-colors"
+                          >
+                            重新绑定
+                          </button>
+                          {(config.voiceReplayShortcut || DEFAULT_VOICE_REPLAY_SHORTCUT) !==
+                            DEFAULT_VOICE_REPLAY_SHORTCUT && (
+                            <button
+                              onClick={() =>
+                                updateConfig({
+                                  voiceReplayShortcut: DEFAULT_VOICE_REPLAY_SHORTCUT,
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-500/10 transition-colors"
+                            >
+                              恢复默认
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-6 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>
+                        起止录制快捷键：
+                        <span className="font-mono text-indigo-600 dark:text-indigo-400 ml-1">
+                          {formatAccelerator(
+                            config.voiceRecordShortcut || DEFAULT_VOICE_RECORD_SHORTCUT
+                          )}
+                        </span>
+                      </div>
+                      <div className={descClass}>
+                        按一次开始录制，在 Backlog 点击语音播放后再按一次结束保存
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {recordingShortcut === "voiceRecordShortcut" ? (
+                        <button
+                          className="px-3 py-1.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/40 animate-pulse text-xs font-medium"
+                          onClick={() => setRecordingShortcut(null)}
+                        >
+                          按下快捷键… (Esc)
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => setRecordingShortcut("voiceRecordShortcut")}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-medium transition-colors"
+                          >
+                            重新绑定
+                          </button>
+                          {(config.voiceRecordShortcut || DEFAULT_VOICE_RECORD_SHORTCUT) !==
+                            DEFAULT_VOICE_RECORD_SHORTCUT && (
+                            <button
+                              onClick={() =>
+                                updateConfig({
+                                  voiceRecordShortcut: DEFAULT_VOICE_RECORD_SHORTCUT,
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-500/10 transition-colors"
+                            >
+                              恢复默认
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3.5 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="space-y-1">
+                      <label className={labelClass}>去 BGM 分离模式</label>
+                      <div className="relative">
+                        <select
+                          value={davConfig.voiceSeparationMode}
+                          onChange={(e) =>
+                            setDavConfig((prev) => ({
+                              ...prev,
+                              voiceSeparationMode: e.target
+                                .value as WebDavConfig["voiceSeparationMode"],
+                            }))
+                          }
+                          className={clsx(inputFullClass, "pr-8")}
+                        >
+                          <option value="spectral_fast">内置频谱人声提取 · 极速</option>
+                          <option value="ai_uvr">UVR Kim_Vocal_2 (CoreML)</option>
+                          <option value="direct_lossless">无损直录 (已关游戏BGM)</option>
+                        </select>
+                        <SelectChevron />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className={labelClass}>音频存储格式</label>
+                      <div className="relative">
+                        <select
+                          value={davConfig.voiceFormat}
+                          onChange={(e) =>
+                            setDavConfig((prev) => ({
+                              ...prev,
+                              voiceFormat: e.target.value as WebDavConfig["voiceFormat"],
+                            }))
+                          }
+                          className={clsx(inputFullClass, "pr-8")}
+                        >
+                          <option value="flac">FLAC 无损</option>
+                          <option value="m4a">M4A AAC 192kbps</option>
+                        </select>
+                        <SelectChevron />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className={labelClass}>回溯截取时长 (秒)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={30}
+                        value={davConfig.voiceReplaySeconds}
+                        onChange={(e) =>
+                          setDavConfig((prev) => ({
+                            ...prev,
+                            voiceReplaySeconds: Math.min(
+                              30,
+                              Math.max(5, Number(e.target.value) || 15)
+                            ),
+                          }))
+                        }
+                        className={inputFullClass}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 可选 UVR AI 模型下载状态 */}
+                  <div className="flex items-center justify-between gap-4 pt-3 border-t border-slate-200/80 dark:border-white/5">
+                    <div className="flex-1 min-w-0">
+                      <div className={labelClass}>
+                        UVR Kim_Vocal_2 神经网络模型
+                        {vocalStatus?.ready && (
+                          <span className="ml-2 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+                            已就绪 ({vocalStatus.modelSizeMb.toFixed(1)} MB)
+                          </span>
+                        )}
+                      </div>
+                      <div className={descClass}>
+                        {modelProgressText ||
+                          "内置频谱分离已可免下载使用；如需神经网络级去 BGM，可按需下载 ONNX Runtime 与 Kim_Vocal_2 模型"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadVocalModel}
+                      disabled={isDownloadingModel}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 text-indigo-600 dark:text-indigo-300 text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
+                    >
+                      {isDownloadingModel ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Download size={13} />
+                      )}
+                      {vocalStatus?.ready ? "重新校验/下载" : "下载 AI 模型"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. 外观 */}
           {activeTab === "appearance" && (
             <div className="space-y-5 max-w-3xl">
               <div className="flex items-center justify-between">
